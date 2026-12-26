@@ -332,6 +332,9 @@ namespace PPPredictor.Core
                     return FullScoreSyncReason.MissingCache;
                 }
                 if (pool.ScoresRequireRefresh) return FullScoreSyncReason.RatingChanged;
+                // AccSaber Overall needs the category lists as well as the saved combined scores.
+                if (board == Leaderboard.AccSaber && pool.MapPoolType == MapPoolType.Default && !calculator.HasScoreDataForPPGain(pool))
+                    return FullScoreSyncReason.MissingCache;
                 return afterScore && !calculator._leaderboardInfo.HasGetRecentScoresFunctionality
                     ? FullScoreSyncReason.ScoreSubmitted : FullScoreSyncReason.None;
             }
