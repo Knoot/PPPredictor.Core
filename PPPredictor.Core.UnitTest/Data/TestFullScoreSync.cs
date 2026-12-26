@@ -144,17 +144,25 @@ namespace UnitTests.Data
                 var original = pool.LsScores;
                 var profile = pool.CurrentPlayer;
                 var previousFull = pool.ScoreSync.LastFullSyncUtc;
+                var pending = new PPPScoreSetData { hash = "DELETED_SOLOSTANDARD_9", RegisteredAtUtc = DateTime.UtcNow.AddMinutes(-16) };
+                pool.ScoreSync.ExpectedScores.Add(pending.hash, pending);
                 Api.FailProfile = profileFailure;
                 Api.Fetch = page => page == 1 ? Task.FromResult(Page(1)) : throw new IOException("scores offline");
                 calculator.RequestFullScoreSync(Leaderboard.ScoreSaber, "-1", FullScoreSyncReason.Manual);
                 Assert.IsFalse(await calculator.SynchronizeScores(Leaderboard.ScoreSaber, "-1", default));
                 Assert.AreSame(original, pool.LsScores);
                 Assert.AreSame(profile, pool.CurrentPlayer);
+                Assert.AreSame(pending, pool.ScoreSync.ExpectedScores[pending.hash]);
                 Assert.AreEqual(previousFull, pool.ScoreSync.LastFullSyncUtc);
                 Assert.IsTrue(pool.ScoreSync.RetryAfterUtc > DateTime.UtcNow.AddMinutes(14));
                 int calls = Api.Calls;
                 Assert.IsFalse(await calculator.SynchronizeScores(Leaderboard.ScoreSaber, "-1", default));
                 Assert.AreEqual(calls, Api.Calls);
+                pool.ScoreSync.RetryAfterUtc = DateTime.UtcNow.AddSeconds(-1);
+                Api.FailProfile = false;
+                Api.Fetch = page => Task.FromResult(Page(page));
+                Assert.IsTrue(await calculator.SynchronizeScores(Leaderboard.ScoreSaber, "-1", default));
+                Assert.AreEqual(0, pool.ScoreSync.ExpectedScores.Count);
             }
             finally { await calculator.ShutdownAsync(); }
         }
@@ -219,6 +227,127 @@ namespace UnitTests.Data
             finally { release.TrySetResult(true); await calculator.ShutdownAsync(); }
         }
 
+        [DataTestMethod]
+        [DataRow(270)]
+        [DataRow(0)]
+        public async Task FullSyncConfirmsSameScoreWithChangedPp(int serverPp)
+        {
+            const string key = "OLD_SOLOSTANDARD_9";
+            var pool = Pool();
+            var calculator = await Create(pool);
+            try
+            {
+                calculator.RegisterExpectedScore(Leaderboard.ScoreSaber, "-1",
+                    new PPPScoreSetData { hash = key, scoreId = 1234, score = 1000, pp = 300 });
+                Api.Fetch = page =>
+                {
+                    var response = Page(page);
+                    if (page == 1)
+                        response.playerScores[0].score = new ScoreSaberScore { id = 1234, baseScore = 1000, pp = serverPp };
+                    return Task.FromResult(response);
+                };
+
+                calculator.RequestFullScoreSync(Leaderboard.ScoreSaber, "-1", FullScoreSyncReason.Manual);
+                Assert.IsTrue(await calculator.SynchronizeScores(Leaderboard.ScoreSaber, "-1", default));
+                Assert.AreEqual(2, Api.Calls);
+                Assert.AreEqual(0, pool.ScoreSync.ExpectedScores.Count);
+                Assert.AreEqual(serverPp > 0 ? (double?)serverPp : null, pool.LsScores.SingleOrDefault(x => x.Searchstring == key)?.Pp);
+            }
+            finally { await calculator.ShutdownAsync(); }
+        }
+
+        [DataTestMethod]
+        [DataRow("DELETED_SOLOSTANDARD_9")]
+        [DataRow("OLD_SOLOSTANDARD_9")]
+        public async Task ExpiredExpectationSurvivesSaveAndFullSyncAppliesProviderSnapshot(string key)
+        {
+            var pool = Pool();
+            var previous = await Create(pool);
+            PPPMapPool restored;
+            var registeredAt = DateTime.UtcNow.AddMinutes(-16);
+            try
+            {
+                pool.ScoreSync.ExpectedScores[key] = new PPPScoreSetData { hash = key, pp = 300, RegisteredAtUtc = registeredAt };
+                restored = previous.GetSaveData()["ScoreSaber"].DctMapPool["-1"];
+            }
+            finally { await previous.ShutdownAsync(); }
+
+            var calculator = await Create(restored);
+            try
+            {
+                Assert.AreEqual(registeredAt, restored.ScoreSync.ExpectedScores[key].RegisteredAtUtc);
+                Assert.AreEqual((Leaderboard.ScoreSaber, "-1", FullScoreSyncReason.ScoreSubmitted), calculator.GetPendingFullSyncs().Single());
+                Assert.IsTrue(await calculator.SynchronizeScores(Leaderboard.ScoreSaber, "-1", default));
+                Assert.AreEqual(2, Api.Calls);
+                Assert.AreEqual(0, restored.ScoreSync.ExpectedScores.Count);
+                Assert.AreEqual(FullScoreSyncReason.None, restored.ScoreSync.PendingReason);
+                Assert.AreEqual(100d, restored.LsScores.Single(x => x.Searchstring == "OLD_SOLOSTANDARD_9").Pp);
+                Assert.IsFalse(restored.LsScores.Any(x => x.Searchstring == "DELETED_SOLOSTANDARD_9"));
+            }
+            finally { await calculator.ShutdownAsync(); }
+        }
+
+        [DataTestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public async Task IncompleteSnapshotCannotRetireExpiredExpectation(bool truncatedPage)
+        {
+            var pool = Pool();
+            var calculator = await Create(pool);
+            try
+            {
+                const string key = "DELETED_SOLOSTANDARD_9";
+                pool.ScoreSync.ExpectedScores[key] = new PPPScoreSetData { hash = key, RegisteredAtUtc = DateTime.UtcNow.AddMinutes(-16) };
+                var original = pool.LsScores;
+                Api.Fetch = page =>
+                {
+                    var response = Page(truncatedPage ? page : 1);
+                    response.metadata.page = page;
+                    if (truncatedPage) response.metadata.itemsPerPage = 2;
+                    return Task.FromResult(response);
+                };
+
+                calculator.RequestFullScoreSync(Leaderboard.ScoreSaber, "-1", FullScoreSyncReason.Manual);
+                Assert.IsFalse(await calculator.SynchronizeScores(Leaderboard.ScoreSaber, "-1", default));
+                Assert.AreSame(original, pool.LsScores);
+                Assert.IsTrue(pool.ScoreSync.ExpectedScores.ContainsKey(key));
+                Assert.AreEqual(999, pool.CurrentPlayer.Pp);
+            }
+            finally { await calculator.ShutdownAsync(); }
+        }
+
+        [TestMethod]
+        public async Task NewExpectationIsNotRetiredByAnInFlightFullSyncForExpiredScore()
+        {
+            const string key = "OLD_SOLOSTANDARD_9";
+            var pool = Pool();
+            var calculator = await Create(pool);
+            try
+            {
+                pool.ScoreSync.ExpectedScores[key] = new PPPScoreSetData { hash = key, pp = 300, RegisteredAtUtc = DateTime.UtcNow.AddMinutes(-16) };
+                Api.Fetch = page =>
+                {
+                    var response = Page(page);
+                    if (Api.Calls == 2)
+                        calculator.RegisterExpectedScore(Leaderboard.ScoreSaber, "-1", new PPPScoreSetData { hash = key, scoreId = 1234, pp = 290 });
+                    if (Api.Calls == 3)
+                    {
+                        Assert.AreEqual(200d, pool.LsScores.Single(x => x.Searchstring == key).Pp);
+                        Assert.AreEqual(1234L, pool.ScoreSync.ExpectedScores[key].scoreId);
+                        response.playerScores[0].score = new ScoreSaberScore { id = 1234, pp = 290 };
+                    }
+                    return Task.FromResult(response);
+                };
+
+                calculator.RequestFullScoreSync(Leaderboard.ScoreSaber, "-1", FullScoreSyncReason.Manual);
+                Assert.IsTrue(await calculator.SynchronizeScores(Leaderboard.ScoreSaber, "-1", default));
+                Assert.AreEqual(4, Api.Calls);
+                Assert.AreEqual(290d, pool.LsScores.Single(x => x.Searchstring == key).Pp);
+                Assert.AreEqual(0, pool.ScoreSync.ExpectedScores.Count);
+            }
+            finally { await calculator.ShutdownAsync(); }
+        }
+
         [TestMethod]
         public async Task RecreatedCalculatorRetainsPendingScoreAndDoesNotApplyUnconfirmedSnapshot()
         {
@@ -227,7 +356,8 @@ namespace UnitTests.Data
             PPPMapPool restored;
             try
             {
-                previous.RegisterExpectedScore(Leaderboard.ScoreSaber, "-1", new PPPScoreSetData { hash = "OLD_SOLOSTANDARD_9", pp = 250 });
+                const string key = "OLD_SOLOSTANDARD_9";
+                pool.ScoreSync.ExpectedScores[key] = new PPPScoreSetData { hash = key, pp = 250 };
                 previous.RequestFullScoreSync(Leaderboard.ScoreSaber, "-1", FullScoreSyncReason.Manual);
                 restored = previous.GetSaveData()["ScoreSaber"].DctMapPool["-1"];
                 Assert.AreNotSame(pool.ScoreSync.ExpectedScores, restored.ScoreSync.ExpectedScores);
@@ -238,6 +368,7 @@ namespace UnitTests.Data
             var calculator = await Create(restored);
             try
             {
+                Assert.IsTrue(restored.ScoreSync.ExpectedScores["OLD_SOLOSTANDARD_9"].RegisteredAtUtc > DateTime.UtcNow.AddMinutes(-1));
                 Api.Fetch = page =>
                 {
                     Assert.AreEqual(999, restored.CurrentPlayer.Pp, "Profile must not be committed before score confirmation.");

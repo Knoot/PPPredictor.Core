@@ -8,5 +8,9 @@
         public string hash;
         public double? pp;
         public long? score;
+        public long? scoreId;
+
+        [Newtonsoft.Json.JsonProperty]
+        internal System.DateTime RegisteredAtUtc;
     }
 }

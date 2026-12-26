@@ -59,6 +59,8 @@ namespace PPPredictor.Core.DataType.LeaderBoard
 
         public class ScoreSaberScore
         {
+            public long? id { get; set; }
+            public long? baseScore { get; set; }
             public double pp { get; set; }
             public System.DateTimeOffset timeSet { get; set; }
         }

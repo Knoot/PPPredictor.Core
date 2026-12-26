@@ -36,6 +36,10 @@ namespace PPPredictor.Core.Calculator
             foreach (var pool in _dctMapPool.Values)
             {
                 pool.ScoreSync = pool.ScoreSync ?? new ScoreSyncState();
+                // Legacy saves have no timestamp. Give them one confirmation window after loading.
+                var now = DateTime.UtcNow;
+                foreach (var expected in pool.ScoreSync.ExpectedScores.Values)
+                    if (expected.RegisteredAtUtc == DateTime.MinValue) expected.RegisteredAtUtc = now;
                 RecalculateScoreWeightedSum(pool);
                 if (pool.ScoreSync.HasCompleteScores || (pool.LsScores != null && pool.LsScores.Count > 0))
                 {
@@ -187,6 +191,8 @@ namespace PPPredictor.Core.Calculator
                     && (!_leaderboardInfo.HasGetRecentScoresFunctionality || cached.Count == 0 || forceFullRefresh);
                 bool confirmed = expectedScore == null;
                 bool complete = false, more = true;
+                bool verifyFullPages = requireAllExpected && expected.Count > 0 && !useAll;
+                double total = 0, itemsPerPage = 0;
                 int page = 1;
                 var fetched = new Dictionary<string, ShortScore>();
                 var confirmedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -199,6 +205,13 @@ namespace PPPredictor.Core.Calculator
                     NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
                     if (scores == null || scores.IsError) throw new InvalidOperationException("Score fetch failed.");
                     if (!useAll && scores.Page != page) throw new InvalidOperationException("API returned an unexpected scores page.");
+                    if (verifyFullPages)
+                    {
+                        if (page == 1) { total = scores.Total; itemsPerPage = scores.ItemsPerPage; }
+                        double expectedCount = Math.Min(itemsPerPage, total - (page - 1) * itemsPerPage);
+                        if (scores.Total != total || scores.ItemsPerPage != itemsPerPage || scores.LsPPPScore.Count != expectedCount)
+                            throw new InvalidOperationException("API returned an incomplete or inconsistent full scores page.");
+                    }
                     complete = useAll || scores.Page * scores.ItemsPerPage >= scores.Total;
                     more = !complete;
                     if (!useAll && scores.Total > 0 && scores.ItemsPerPage > 0)
@@ -208,8 +221,8 @@ namespace PPPredictor.Core.Calculator
                         if (double.IsNaN(score.Pp) || double.IsInfinity(score.Pp) || score.Pp < 0)
                             throw new InvalidOperationException("API returned invalid score PP.");
                         string key = CreateSeachString(score.SongHash, score.GameMode, (int)score.Difficulty1);
-                        if (fetched.TryGetValue(key, out var duplicate) && duplicate.Pp != score.Pp && !useAll)
-                            throw new InvalidOperationException("Score changed between pages; refusing an inconsistent snapshot.");
+                        if (fetched.TryGetValue(key, out var duplicate) && !useAll && (verifyFullPages || duplicate.Pp != score.Pp))
+                            throw new InvalidOperationException("API returned duplicate or conflicting scores; refusing an inconsistent snapshot.");
                         fetched[key] = new ShortScore(key, duplicate == null ? score.Pp : Math.Max(duplicate.Pp, score.Pp));
                         if (MatchesExpected(key, score, expectedScore)) confirmed = true;
                         if (expected.TryGetValue(key, out var pending) && MatchesExpected(key, score, pending)) confirmedKeys.Add(key);
@@ -230,11 +243,25 @@ namespace PPPredictor.Core.Calculator
                 lock (mapPool.DataLock)
                 {
                     NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
-                    if (requireAllExpected && mapPool.ScoreSync.ExpectedScores.Any(x => !confirmedKeys.Contains(x.Key)
-                        || !expected.TryGetValue(x.Key, out var captured) || !ReferenceEquals(x.Value, captured)))
+                    List<string> expiredKeys = null;
+                    if (requireAllExpected)
                     {
-                        mapPool.ScoreSync.LastFetchUnconfirmed = true;
-                        return false;
+                        var now = DateTime.UtcNow;
+                        foreach (var pending in mapPool.ScoreSync.ExpectedScores)
+                        {
+                            bool isConfirmed = confirmedKeys.Contains(pending.Key);
+                            if (!expected.TryGetValue(pending.Key, out var captured) || !ReferenceEquals(pending.Value, captured)
+                                || (!isConfirmed && (!complete || !ScoreSyncState.IsExpectationExpired(captured, now))))
+                            {
+                                mapPool.ScoreSync.LastFetchUnconfirmed = true;
+                                return false;
+                            }
+                            if (!isConfirmed)
+                            {
+                                if (expiredKeys == null) expiredKeys = new List<string>();
+                                expiredKeys.Add(pending.Key);
+                            }
+                        }
                     }
                     if (complete || mapPool.LsScores == null) mapPool.LsScores = new List<ShortScore>();
                     foreach (var score in fetched.Values)
@@ -255,7 +282,22 @@ namespace PPPredictor.Core.Calculator
                     if (complete) mapPool.ScoresRequireRefresh = false;
                     foreach (var key in confirmedKeys)
                         if (mapPool.ScoreSync.ExpectedScores.TryGetValue(key, out var current) && ReferenceEquals(current, expected[key]))
+                        {
                             mapPool.ScoreSync.ExpectedScores.Remove(key);
+                            if (fetched[key].Pp == 0)
+                                Logging.InfoPrint($"{_leaderboardInfo.LeaderboardName}/{mapPool.Id}: confirmed score for {key} has no ranking PP.");
+                        }
+                    if (expiredKeys != null)
+                    {
+                        foreach (var key in expiredKeys)
+                        {
+                            mapPool.ScoreSync.ExpectedScores.Remove(key);
+                            string evidence = fetched.TryGetValue(key, out var current)
+                                ? $"API returned {current.Pp} PP for the map without confirming the expected score"
+                                : "map score absent from the full response";
+                            Logging.InfoPrint($"{_leaderboardInfo.LeaderboardName}/{mapPool.Id}: score confirmation expired for {key}; {evidence}.");
+                        }
+                    }
                     OnScoresCommitted(mapPool);
                     onCommitted?.Invoke();
                 }
@@ -270,10 +312,14 @@ namespace PPPredictor.Core.Calculator
             }
         }
 
-        private static bool MatchesExpected(string key, PPPScore score, PPPScoreSetData expected) => expected != null
-            && string.Equals(key, expected.hash, StringComparison.OrdinalIgnoreCase)
-            && (!expected.pp.HasValue || score.Pp >= expected.pp.Value - 0.001)
-            && (!expected.score.HasValue || score.ScoreValue >= expected.score.Value);
+        private static bool MatchesExpected(string key, PPPScore score, PPPScoreSetData expected)
+        {
+            if (expected == null || !string.Equals(key, expected.hash, StringComparison.OrdinalIgnoreCase)) return false;
+            if (expected.scoreId > 0)
+                return expected.scoreId == score.ScoreId && (!expected.score.HasValue || expected.score == score.ScoreValue);
+            return (!expected.pp.HasValue || score.Pp >= expected.pp.Value - 0.001)
+                && (!expected.score.HasValue || score.ScoreValue >= expected.score.Value);
+        }
 
         internal virtual double? GetComparableTotal(PPPMapPool pool)
         {

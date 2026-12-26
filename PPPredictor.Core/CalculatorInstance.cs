@@ -362,12 +362,17 @@ namespace PPPredictor.Core
 
         public List<(Leaderboard Board, string PoolId, FullScoreSyncReason Reason)> GetPendingFullSyncs()
         {
+            var now = DateTime.UtcNow;
             var requests = new List<(Leaderboard, string, FullScoreSyncReason)>();
             foreach (var entry in dctCalculator)
                 foreach (var pool in entry.Value._dctMapPool.Values)
                     if (CanSync(entry.Key, pool.Id))
                         lock (pool.DataLock)
-                            if (pool.ScoreSync.CanRun(DateTime.UtcNow)) requests.Add((entry.Key, pool.Id, pool.ScoreSync.PendingReason));
+                        {
+                            if (pool.ScoreSync.ExpectedScores.Values.Any(score => ScoreSyncState.IsExpectationExpired(score, now)))
+                                pool.ScoreSync.Request(FullScoreSyncReason.ScoreSubmitted);
+                            if (pool.ScoreSync.CanRun(now)) requests.Add((entry.Key, pool.Id, pool.ScoreSync.PendingReason));
+                        }
             return requests.OrderByDescending(x => x.Item3).ToList();
         }
 
@@ -379,11 +384,16 @@ namespace PPPredictor.Core
             {
                 pool.ScoreSync.AssignOwner(calculator.GetUserId(pool));
                 pool.ScoreSync.ExpectedScores.TryGetValue(score.hash, out var previous);
+                bool hasId = score.scoreId > 0;
+                if (hasId && previous?.scoreId == score.scoreId && previous.score == score.score) return;
+                bool mergeThresholds = !hasId && !(previous?.scoreId > 0);
                 pool.ScoreSync.ExpectedScores[score.hash] = new PPPScoreSetData
                 {
                     hash = score.hash,
-                    pp = previous?.pp.HasValue == true && (!score.pp.HasValue || previous.pp > score.pp) ? previous.pp : score.pp,
-                    score = previous?.score.HasValue == true && (!score.score.HasValue || previous.score > score.score) ? previous.score : score.score
+                    pp = mergeThresholds && previous?.pp.HasValue == true && (!score.pp.HasValue || previous.pp > score.pp) ? previous.pp : score.pp,
+                    score = mergeThresholds && previous?.score.HasValue == true && (!score.score.HasValue || previous.score > score.score) ? previous.score : score.score,
+                    scoreId = hasId ? score.scoreId : null,
+                    RegisteredAtUtc = DateTime.UtcNow
                 };
                 pool.ScoreSync.ResetMismatch();
             }

@@ -22,10 +22,13 @@ namespace PPPredictor.Core.DataType.Score
         public string SongHash { get => songHash; }
         public double Difficulty1 { get => difficulty; }
         public string GameMode { get => gameMode; }
-        public long? ScoreValue { get; private set; }
+        public long? ScoreId { get; }
+        public long? ScoreValue { get; }
 
         public PPPScore(ScoreSaberPlayerScore playerScore)
         {
+            ScoreId = playerScore.score.id;
+            ScoreValue = playerScore.score.baseScore;
             timeSet = playerScore.score.timeSet;
             pp = playerScore.score.pp;
             songHash = playerScore.leaderboard.songHash;
@@ -35,6 +38,8 @@ namespace PPPredictor.Core.DataType.Score
 
         public PPPScore(BeatLeaderPlayerScore playerScore)
         {
+            ScoreId = playerScore.id;
+            ScoreValue = playerScore.baseScore;
             string timeSetString = playerScore.timeset;
             if (string.IsNullOrWhiteSpace(playerScore.timeset) && !string.IsNullOrWhiteSpace(playerScore.timepost))
             {

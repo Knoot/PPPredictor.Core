@@ -21,10 +21,28 @@ namespace UnitTests.Data
                 int page, int count, long context, long? eventId) => Task.FromResult(new BeatLeaderPlayerScoreList
                 {
                     metadata = new BeatLeaderPlayerScoreListMetaData { page = page, itemsPerPage = count, total = 1 },
-                    data = new() { new BeatLeaderPlayerScore { pp = 90, timeset = "1700000000",
+                    data = new() { new BeatLeaderPlayerScore { id = 1234, baseScore = 1000, pp = 90, timeset = "1700000000",
                         leaderboard = new BeatLeaderLeaderboard { song = new BeatLeaderSong { hash = "OLD" },
                             difficulty = new BeatLeaderDifficulty { value = 9, modeName = "Standard", status = 3 } } } }
                 });
+        }
+
+        [TestMethod]
+        public async Task CurrentFormulaConfirmsReweightedScoreByIdentity()
+        {
+            var pool = Pool();
+            pool.BeatLeaderFormulaRevision = BeatLeaderV4Curve.FormulaRevision;
+            var expected = new PPPScoreSetData { hash = "OLD_SOLOSTANDARD_9", scoreId = 1234, score = 1000, pp = 150 };
+            pool.ScoreSync.ExpectedScores[expected.hash] = expected;
+            var calculator = new PPCalculatorBeatLeader<Api>(new() { [pool.Id] = pool }, Settings());
+            try
+            {
+                Assert.IsFalse(pool.ScoresRequireRefresh);
+                Assert.IsTrue(await calculator.GetPlayerScores(pool, 10, 100, expectedScore: expected));
+                Assert.AreEqual(90d, pool.LsScores.Single().Pp);
+                Assert.AreEqual(0, pool.ScoreSync.ExpectedScores.Count);
+            }
+            finally { calculator.Dispose(); }
         }
 
         private static Settings Settings() => new(false, true, false, false, "123", PPGainCalculationType.Weighted,

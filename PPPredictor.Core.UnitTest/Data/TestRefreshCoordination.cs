@@ -56,14 +56,14 @@ namespace UnitTests.Data
             protected override void OnScoresCommitted(PPPMapPool mapPool) => Committing?.Invoke();
         }
 
-        private static PPPScoreCollection Page(int page, int total, string? hash = null, double pp = 100) => new(new ScoreSaberPlayerScoreList
+        private static PPPScoreCollection Page(int page, int total, string? hash = null, double pp = 100, long? id = null, long? baseScore = null) => new(new ScoreSaberPlayerScoreList
         {
             metadata = new ScoreSaberScoreListMetadata { page = page, itemsPerPage = 1, total = total },
             playerScores = hash == null ? new List<ScoreSaberPlayerScore>() : new List<ScoreSaberPlayerScore>
             {
                 new()
                 {
-                    score = new ScoreSaberScore { pp = pp, timeSet = DateTimeOffset.UtcNow },
+                    score = new ScoreSaberScore { id = id, baseScore = baseScore, pp = pp, timeSet = DateTimeOffset.UtcNow },
                     leaderboard = new ScoreSaberLeaderboardInfo
                     {
                         songHash = hash,
@@ -97,6 +97,22 @@ namespace UnitTests.Data
             calculator.Fetch = _ => Task.FromResult(Page(1, 1, "TARGET", 120));
             Assert.IsTrue(await calculator.GetPlayerScores(pool, 10, 100, expectedScore: expected));
             Assert.AreEqual(120d, pool.LsScores.Single().Pp);
+        }
+
+        [DataTestMethod]
+        [DataRow(111, 1000)]
+        [DataRow(222, 900)]
+        public async Task RecentRefreshRequiresMatchingScoreIdentity(int oldId, int oldBaseScore)
+        {
+            var pool = new PPPMapPool();
+            pool.LsScores.Add(new ShortScore("TARGET_SOLOSTANDARD_9", 300));
+            var calculator = new Calculator(pool);
+            calculator.Fetch = _ => Task.FromResult(Page(1, 1, "TARGET", 310, oldId, oldBaseScore));
+            var expected = new PPPScoreSetData { hash = "TARGET_SOLOSTANDARD_9", scoreId = 222, score = 1000, pp = 300 };
+            Assert.IsFalse(await calculator.GetPlayerScores(pool, 10, 100, expectedScore: expected));
+            calculator.Fetch = _ => Task.FromResult(Page(1, 1, "TARGET", 270, 222, 1000));
+            Assert.IsTrue(await calculator.GetPlayerScores(pool, 10, 100, expectedScore: expected));
+            Assert.AreEqual(270d, pool.LsScores.Single().Pp);
         }
 
         [TestMethod]

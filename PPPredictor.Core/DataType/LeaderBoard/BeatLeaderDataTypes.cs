@@ -107,7 +107,8 @@ namespace PPPredictor.Core.DataType.LeaderBoard
 
         public class BeatLeaderPlayerScore
         {
-
+            public long? id { get; set; }
+            public long? baseScore { get; set; }
             public string timeset { get; set; }
             public string timepost { get; set; }
             public float pp { get; set; }

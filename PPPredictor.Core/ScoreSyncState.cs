@@ -9,6 +9,8 @@ namespace PPPredictor.Core
 
     public sealed class ScoreSyncState
     {
+        private static readonly TimeSpan ScoreConfirmationWindow = TimeSpan.FromMinutes(15);
+
         public DateTime LastFullSyncUtc { get; set; }
         public DateTime RetryAfterUtc { get; set; }
         public bool HasCompleteScores { get; set; }
@@ -51,6 +53,9 @@ namespace PPPredictor.Core
         }
 
         internal bool CanRun(DateTime now) => PendingReason != FullScoreSyncReason.None && now >= RetryAfterUtc;
+        internal static bool IsExpectationExpired(PPPScoreSetData expected, DateTime now) =>
+            expected.RegisteredAtUtc != DateTime.MinValue && now - expected.RegisteredAtUtc >= ScoreConfirmationWindow;
+
         internal bool NeedsConfirmation(DateTime now) => FirstMismatchUtc.HasValue
             && now - FirstMismatchUtc.Value >= TimeSpan.FromSeconds(60) && ExpectedScores.Count == 0
             && now >= SuppressMismatchUntilUtc;
