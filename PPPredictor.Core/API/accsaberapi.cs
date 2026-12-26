@@ -35,17 +35,31 @@ namespace PPPredictor.Core.API
 
         public async Task<List<AccSaberScores>> GetAllScores(string userId)
         {
-            List<AccSaberScores> scores = new List<AccSaberScores>();
-            bool hasMoreData = true;
-            int pageIndex = 0;
-            while (hasMoreData)
+            var scores = new List<AccSaberScores>();
+            var scoreIds = new HashSet<string>(StringComparer.Ordinal);
+            int pageSize = 0, total = 0;
+            for (int index = 0; ; index++)
             {
-                AccSaberScorePage page = await NetworkUtil.GetDataAsync<AccSaberScorePage>(client, DataType.Enums.Leaderboard.AccSaber, "GetAllScores", $"users/{userId}/scores?page={pageIndex}&size=100");
-                if (page.content == null || (page.content.Count == 0 && !page.last))
-                    throw new InvalidOperationException("Invalid or incomplete AccSaber scores page.");
-                scores.AddRange(page.content ?? new List<AccSaberScores>());
-                hasMoreData = page.content != null && page.content.Count > 0 && !page.last;
-                pageIndex++;
+                AccSaberScorePage page = await NetworkUtil.GetDataAsync<AccSaberScorePage>(client, DataType.Enums.Leaderboard.AccSaber, "GetAllScores", $"users/{userId}/scores?page={index}&size=100");
+                if (index == 0)
+                {
+                    pageSize = page.size;
+                    total = page.totalElements;
+                }
+                int expectedCount = Math.Min(pageSize, total - scores.Count);
+                if (page.number != index || pageSize <= 0 || total < 0 || page.size != pageSize || page.totalElements != total
+                    || page.content.Count != expectedCount || page.last != (scores.Count + expectedCount == total))
+                    throw new InvalidOperationException($"Invalid AccSaber scores page {page.number}: expected page {index} with {expectedCount} records, received {page.content.Count}.");
+
+                foreach (var score in page.content)
+                {
+                    if (string.IsNullOrWhiteSpace(score?.id) || string.IsNullOrWhiteSpace(score.songHash)
+                        || string.IsNullOrWhiteSpace(score.difficulty) || (score.ap > 0 && string.IsNullOrWhiteSpace(score.categoryId))
+                        || !scoreIds.Add(score.id))
+                        throw new InvalidOperationException("AccSaber returned an incomplete or duplicate score.");
+                    scores.Add(score);
+                }
+                if (page.last) break;
             }
 
             await EnrichScoreCategories(scores);

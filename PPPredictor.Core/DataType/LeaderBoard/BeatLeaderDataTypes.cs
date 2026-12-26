@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace PPPredictor.Core.DataType.LeaderBoard
 {
@@ -57,7 +58,7 @@ namespace PPPredictor.Core.DataType.LeaderBoard
             public double? passRating { get; set; }
             public double? accRating { get; set; }
             public double? techRating { get; set; }
-            public int status { get; set; }
+            public int? status { get; set; }
             public string modeName { get; set; }
             public Dictionary<string, double> modifierValues { get; set; }
             public Dictionary<string, double> modifiersRating { get; set; }
@@ -96,7 +97,9 @@ namespace PPPredictor.Core.DataType.LeaderBoard
 
         public class BeatLeaderPlayerScoreList
         {
+            [JsonProperty(Required = Required.Always)]
             public List<BeatLeaderPlayerScore> data { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public BeatLeaderPlayerScoreListMetaData metadata { get; set; }
             public BeatLeaderPlayerScoreList()
             {
@@ -111,6 +114,7 @@ namespace PPPredictor.Core.DataType.LeaderBoard
             public long? baseScore { get; set; }
             public string timeset { get; set; }
             public string timepost { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public float pp { get; set; }
             public double accuracy { get; set; }
             public string modifiers { get; set; }
@@ -119,8 +123,11 @@ namespace PPPredictor.Core.DataType.LeaderBoard
 
         public class BeatLeaderPlayerScoreListMetaData
         {
+            [JsonProperty(Required = Required.Always)]
             public int itemsPerPage { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public int page { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public int total { get; set; }
         }
 

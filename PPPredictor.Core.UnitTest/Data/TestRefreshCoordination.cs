@@ -134,7 +134,7 @@ namespace UnitTests.Data
             var pool = new PPPMapPool();
             pool.LsScores.Add(new ShortScore("OLD_SOLOSTANDARD_9", 100));
             int pages = 0;
-            var calculator = new Calculator(pool) { Fetch = page => { pages++; return Task.FromResult(Page(page, 100, "OLD")); } };
+            var calculator = new Calculator(pool) { Fetch = page => { pages++; return Task.FromResult(Page(page, 100, "MAP" + page)); } };
             Assert.IsFalse(await calculator.GetPlayerScores(pool, 1, 1,
                 expectedScore: new PPPScoreSetData { hash = "TARGET_SOLOSTANDARD_9", pp = 100 }));
             Assert.AreEqual(3, pages);

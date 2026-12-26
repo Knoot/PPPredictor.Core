@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace PPPredictor.Core.DataType.LeaderBoard
 {
@@ -26,19 +27,25 @@ namespace PPPredictor.Core.DataType.LeaderBoard
 
         public class ScoreSaberPlayerScoreList
         {
+            [JsonProperty(Required = Required.Always)]
             public List<ScoreSaberPlayerScore> playerScores { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public ScoreSaberScoreListMetadata metadata { get; set; }
         }
 
         public class ScoreSaberScoreListMetadata
         {
+            [JsonProperty(Required = Required.Always)]
             public double total { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public double page { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public double itemsPerPage { get; set; }
         }
 
         public class ScoreSaberPlayerScore
         {
+            [JsonProperty(Required = Required.Always)]
             public ScoreSaberScore score { get; set; } = new ScoreSaberScore();
             public ScoreSaberLeaderboardInfo leaderboard { get; set; } = new ScoreSaberLeaderboardInfo();
         }
@@ -61,6 +68,7 @@ namespace PPPredictor.Core.DataType.LeaderBoard
         {
             public long? id { get; set; }
             public long? baseScore { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public double pp { get; set; }
             public System.DateTimeOffset timeSet { get; set; }
         }

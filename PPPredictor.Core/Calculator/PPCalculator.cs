@@ -191,8 +191,7 @@ namespace PPPredictor.Core.Calculator
                     && (!_leaderboardInfo.HasGetRecentScoresFunctionality || cached.Count == 0 || forceFullRefresh);
                 bool confirmed = expectedScore == null;
                 bool complete = false, more = true;
-                bool verifyFullPages = requireAllExpected && expected.Count > 0 && !useAll;
-                double total = 0, itemsPerPage = 0;
+                (double Total, double ItemsPerPage)? pageMetadata = null;
                 int page = 1;
                 var fetched = new Dictionary<string, ShortScore>();
                 var confirmedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -205,15 +204,16 @@ namespace PPPredictor.Core.Calculator
                     NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
                     if (scores == null || scores.IsError) throw new InvalidOperationException("Score fetch failed.");
                     if (!useAll && scores.Page != page) throw new InvalidOperationException("API returned an unexpected scores page.");
-                    if (verifyFullPages)
+                    if (scores.HasPageMetadata)
                     {
-                        if (page == 1) { total = scores.Total; itemsPerPage = scores.ItemsPerPage; }
-                        double expectedCount = Math.Min(itemsPerPage, total - (page - 1) * itemsPerPage);
-                        if (scores.Total != total || scores.ItemsPerPage != itemsPerPage || scores.LsPPPScore.Count != expectedCount)
-                            throw new InvalidOperationException("API returned an incomplete or inconsistent full scores page.");
+                        var metadata = (scores.Total, scores.ItemsPerPage);
+                        if (pageMetadata.HasValue && !pageMetadata.Value.Equals(metadata))
+                            throw new InvalidOperationException("Scores page size or total changed during the fetch.");
+                        pageMetadata = metadata;
                     }
-                    complete = useAll || scores.Page * scores.ItemsPerPage >= scores.Total;
-                    more = !complete;
+                    bool reachedEnd = scores.Page * scores.ItemsPerPage >= scores.Total;
+                    complete = useAll || (scores.HasPageMetadata && reachedEnd);
+                    more = !useAll && !reachedEnd;
                     if (!useAll && scores.Total > 0 && scores.ItemsPerPage > 0)
                         progressChanged?.Invoke((int)Math.Min(scores.Page * scores.ItemsPerPage, scores.Total), (int)scores.Total);
                     foreach (PPPScore score in scores.LsPPPScore)
@@ -221,7 +221,7 @@ namespace PPPredictor.Core.Calculator
                         if (double.IsNaN(score.Pp) || double.IsInfinity(score.Pp) || score.Pp < 0)
                             throw new InvalidOperationException("API returned invalid score PP.");
                         string key = CreateSeachString(score.SongHash, score.GameMode, (int)score.Difficulty1);
-                        if (fetched.TryGetValue(key, out var duplicate) && !useAll && (verifyFullPages || duplicate.Pp != score.Pp))
+                        if (fetched.TryGetValue(key, out var duplicate) && !useAll && (scores.HasPageMetadata || duplicate.Pp != score.Pp))
                             throw new InvalidOperationException("API returned duplicate or conflicting scores; refusing an inconsistent snapshot.");
                         fetched[key] = new ShortScore(key, duplicate == null ? score.Pp : Math.Max(duplicate.Pp, score.Pp));
                         if (MatchesExpected(key, score, expectedScore)) confirmed = true;

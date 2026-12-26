@@ -6,8 +6,10 @@ using PPPredictor.Core.Calculator;
 using PPPredictor.Core.DataType;
 using PPPredictor.Core.DataType.MapPool;
 using PPPredictor.Core.DataType.Score;
+using PPPredictor.Core.Interface;
 using PPPredictor.Core.UnitTest.MockService;
 using static PPPredictor.Core.DataType.Enums;
+using static PPPredictor.Core.DataType.LeaderBoard.HitBloqDataTypes;
 using static PPPredictor.Core.DataType.LeaderBoard.ScoreSaberDataTypes;
 
 namespace UnitTests.Data
@@ -23,6 +25,10 @@ namespace UnitTests.Data
         }
 
         private static HttpResponseMessage Json(string json) => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
+        private const string AccSaberScore = """
+            {"id":"score-1","songHash":"HASH","difficulty":"EXPERT_PLUS","categoryId":"tech-id","ap":100}
+            """;
+        private const string AccSaberCategories = """[{"id":"tech-id","code":"TECH","name":"Tech"}]""";
 
         [TestMethod]
         public async Task ConfirmedMissingMapIsNotAServerFailure()
@@ -149,11 +155,72 @@ namespace UnitTests.Data
             using var client = new HttpClient(new Handler
             {
                 Respond = request => request.RequestUri!.Query.Contains("page=0")
-                    ? Json("{\"content\":[{\"songHash\":\"HASH\",\"ap\":100}],\"last\":false}")
+                    ? Json($$"""{"content":[{{AccSaberScore}}],"number":0,"size":1,"totalElements":2,"last":false}""")
                     : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
             });
             var api = new AccSaberApi(client);
             await Assert.ThrowsExceptionAsync<HttpRequestException>(() => api.GetAllScores("123"));
+        }
+
+        [DataTestMethod]
+        [DataRow(100)]
+        [DataRow(1)]
+        public async Task AccSaberInvalidFinalPageIsNotAnAuthoritativeHistory(int pageSize)
+        {
+            string body = $$"""{"content":[{{AccSaberScore}}],"number":0,"size":{{pageSize}},"totalElements":2,"last":true}""";
+            using var client = new HttpClient(new Handler
+            {
+                Respond = request => request.RequestUri!.AbsolutePath.EndsWith("/scores") ? Json(body)
+                    : Json(AccSaberCategories)
+            });
+            using var api = new AccSaberApi(client);
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => api.GetAllScores("123"));
+        }
+
+        [DataTestMethod]
+        [DataRow(0, false)]
+        [DataRow(3, false)]
+        [DataRow(3, true)]
+        public async Task AccSaberRequiresDistinctRowsAndAcceptsVerifiedEmptyOrPartialLastPages(int total, bool duplicate)
+        {
+            string secondScore = AccSaberScore.Replace("score-1", "score-2").Replace("HASH", "MAP2");
+            string lastScore = duplicate ? AccSaberScore : AccSaberScore.Replace("score-1", "score-3").Replace("HASH", "MAP3");
+            using var client = new HttpClient(new Handler
+            {
+                Respond = request =>
+                {
+                    if (request.RequestUri!.AbsolutePath.EndsWith("/categories")) return Json(AccSaberCategories);
+                    if (total == 0) return Json("""{"content":[],"number":0,"size":2,"totalElements":0,"last":true}""");
+                    return request.RequestUri.Query.Contains("page=0")
+                        ? Json($$"""{"content":[{{AccSaberScore}},{{secondScore}}],"number":0,"size":2,"totalElements":3,"last":false}""")
+                        : Json($$"""{"content":[{{lastScore}}],"number":1,"size":2,"totalElements":3,"last":true}""");
+                }
+            });
+            using var api = new AccSaberApi(client);
+            if (duplicate)
+                await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => api.GetAllScores("123"));
+            else
+                Assert.AreEqual(total, (await api.GetAllScores("123")).Count);
+        }
+
+        internal sealed class EmptyHitBloqRecent : MockHitBloq, IHitBloqAPI
+        {
+            Task<List<HitBloqScores>> IHitBloqAPI.GetRecentScores(string userId, string poolId, int page) => Task.FromResult(new List<HitBloqScores>());
+        }
+
+        [TestMethod]
+        public async Task EmptyHitBloqRecentPageKeepsExistingHistory()
+        {
+            var pool = new PPPMapPool { Id = "pool" };
+            pool.LsScores.Add(new ShortScore("OLD_SOLOSTANDARD_9", 200));
+            var calculator = new PPCalculatorHitBloq<EmptyHitBloqRecent>(new() { [pool.Id] = pool }, Settings());
+            try
+            {
+                Assert.IsTrue(await calculator.GetPlayerScores(pool, 10, 10));
+                Assert.AreEqual(200d, pool.LsScores.Single().Pp);
+                Assert.IsFalse(pool.ScoreSync.LastFetchWasComplete);
+            }
+            finally { calculator.Dispose(); }
         }
 
         private sealed class Calculator : PPCalculatorScoreSaber<MockScoreSaberApi>
@@ -168,9 +235,9 @@ namespace UnitTests.Data
         private static Settings Settings() => new Settings(true, false, false, false, "123", PPGainCalculationType.Weighted,
             MapPoolSorting.Alphabetical, "", -7, DateTime.Now.AddHours(-1), 12);
 
-        private static PPPScoreCollection Page(int page, int total, string? hash = null, double pp = 100) => new PPPScoreCollection(new ScoreSaberPlayerScoreList
+        private static PPPScoreCollection Page(int page, int total, string? hash = null, double pp = 100, int pageSize = 1) => new PPPScoreCollection(new ScoreSaberPlayerScoreList
         {
-            metadata = new ScoreSaberScoreListMetadata { page = page, itemsPerPage = 1, total = total },
+            metadata = new ScoreSaberScoreListMetadata { page = page, itemsPerPage = pageSize, total = total },
             playerScores = hash == null ? new List<ScoreSaberPlayerScore>() : new List<ScoreSaberPlayerScore>
             {
                 new ScoreSaberPlayerScore
@@ -184,6 +251,30 @@ namespace UnitTests.Data
                 }
             }
         });
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task IncrementalRefreshPreservesPersonalBestOnIncompleteResponse(bool missingPp)
+        {
+            var pool = new PPPMapPool { DtLastScoreSet = DateTimeOffset.UtcNow.AddDays(1) };
+            pool.LsScores.Add(new ShortScore("OLD_SOLOSTANDARD_9", 200));
+            var calculator = new Calculator(pool, Settings());
+            var snapshot = pool.LsScores;
+            var timestamp = pool.DtLastScoreSet;
+            calculator.Fetch = _ => missingPp
+                ? new PPPScoreCollection(Newtonsoft.Json.JsonConvert.DeserializeObject<ScoreSaberPlayerScoreList>(
+                    """
+                    {"metadata":{"page":1,"itemsPerPage":1,"total":2},"playerScores":[{"score":{"timeSet":"2020-01-01T00:00:00Z"},"leaderboard":{"songHash":"OLD","difficulty":{"gameMode":"SoloStandard","difficulty":9}}}]}
+                    """)!)
+                : Page(1, 3, "OLD", 0, pageSize: 2);
+
+            Assert.IsFalse(await calculator.GetPlayerScores(pool, 2, 100, fetchOnePage: true));
+            Assert.AreSame(snapshot, pool.LsScores);
+            Assert.AreEqual(200d, pool.LsScores.Single().Pp);
+            Assert.AreEqual(timestamp, pool.DtLastScoreSet);
+            Assert.IsTrue(pool.ScoreRefreshFailed);
+        }
 
         [DataTestMethod]
         [DataRow(false, 1)]
@@ -215,12 +306,15 @@ namespace UnitTests.Data
             Assert.IsFalse(pool.ScoreRefreshFailed);
         }
 
-        [TestMethod]
-        public async Task SuccessfulEmptyScoresAreLoaded()
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task SuccessfulEmptyScoresAreLoaded(bool hasCache)
         {
             var pool = new PPPMapPool();
+            if (hasCache) pool.LsScores.Add(new ShortScore("OLD_SOLOSTANDARD_9", 200));
             var calculator = new Calculator(pool, Settings());
-            await calculator.GetPlayerScores(pool, 1, 1);
+            Assert.IsTrue(await calculator.GetPlayerScores(pool, 1, 1));
             Assert.IsTrue(pool.HasScoreDataFetched);
             Assert.IsFalse(pool.ScoreRefreshFailed);
             Assert.AreEqual(0, pool.LsScores.Count);

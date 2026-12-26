@@ -288,29 +288,42 @@ namespace UnitTests.Data
         }
 
         [DataTestMethod]
-        [DataRow(true)]
-        [DataRow(false)]
-        public async Task IncompleteSnapshotCannotRetireExpiredExpectation(bool truncatedPage)
+        [DataRow("short", true)]
+        [DataRow("duplicate", true)]
+        [DataRow("short", false)]
+        [DataRow("duplicate", false)]
+        [DataRow("total", false)]
+        [DataRow("size", false)]
+        public async Task InvalidPaginatedSnapshotPreservesCacheAndExpectations(string defect, bool hasExpectation)
         {
             var pool = Pool();
             var calculator = await Create(pool);
             try
             {
                 const string key = "DELETED_SOLOSTANDARD_9";
-                pool.ScoreSync.ExpectedScores[key] = new PPPScoreSetData { hash = key, RegisteredAtUtc = DateTime.UtcNow.AddMinutes(-16) };
+                if (hasExpectation)
+                    pool.ScoreSync.ExpectedScores[key] = new PPPScoreSetData { hash = key, RegisteredAtUtc = DateTime.UtcNow.AddMinutes(-16) };
                 var original = pool.LsScores;
+                var lastFullSync = pool.ScoreSync.LastFullSyncUtc;
                 Api.Fetch = page =>
                 {
-                    var response = Page(truncatedPage ? page : 1);
+                    var response = Page(defect == "duplicate" ? 1 : page);
                     response.metadata.page = page;
-                    if (truncatedPage) response.metadata.itemsPerPage = 2;
+                    if (defect == "short") response.metadata.itemsPerPage = 2;
+                    if (defect == "total" && page > 1) response.metadata.total = 3;
+                    if (defect == "size")
+                    {
+                        response.metadata.total = 3;
+                        if (page > 1) response.metadata.itemsPerPage = 2;
+                    }
                     return Task.FromResult(response);
                 };
 
                 calculator.RequestFullScoreSync(Leaderboard.ScoreSaber, "-1", FullScoreSyncReason.Manual);
                 Assert.IsFalse(await calculator.SynchronizeScores(Leaderboard.ScoreSaber, "-1", default));
                 Assert.AreSame(original, pool.LsScores);
-                Assert.IsTrue(pool.ScoreSync.ExpectedScores.ContainsKey(key));
+                Assert.AreEqual(hasExpectation, pool.ScoreSync.ExpectedScores.ContainsKey(key));
+                Assert.AreEqual(lastFullSync, pool.ScoreSync.LastFullSyncUtc);
                 Assert.AreEqual(999, pool.CurrentPlayer.Pp);
             }
             finally { await calculator.ShutdownAsync(); }

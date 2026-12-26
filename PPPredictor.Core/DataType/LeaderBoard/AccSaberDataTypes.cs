@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace PPPredictor.Core.DataType.LeaderBoard
 {
@@ -7,6 +8,9 @@ namespace PPPredictor.Core.DataType.LeaderBoard
     {
         internal class AccSaberScores
         {
+            [JsonProperty(Required = Required.Always)]
+            public string id { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public double ap { get; set; }
             public double weightedAp { get; set; }
             public long? scoreNoMods { get; set; }
@@ -26,7 +30,15 @@ namespace PPPredictor.Core.DataType.LeaderBoard
 
         internal class AccSaberScorePage
         {
+            [JsonProperty(Required = Required.Always)]
             public List<AccSaberScores> content { get; set; }
+            [JsonProperty(Required = Required.Always)]
+            public int number { get; set; }
+            [JsonProperty(Required = Required.Always)]
+            public int size { get; set; }
+            [JsonProperty(Required = Required.Always)]
+            public int totalElements { get; set; }
+            [JsonProperty(Required = Required.Always)]
             public bool last { get; set; }
         }
 
