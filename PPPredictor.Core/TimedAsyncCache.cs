@@ -27,11 +27,13 @@ namespace PPPredictor.Core
         private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
         private readonly TimeSpan positiveTtl, negativeTtl, errorTtl;
         private readonly Func<DateTime> utcNow;
+        private readonly Func<T, DateTime> expiresUtc;
 
         internal TimedAsyncCache(TimeSpan positiveTtl, Func<DateTime> utcNow = null,
-            TimeSpan? negativeTtl = null, TimeSpan? errorTtl = null)
+            TimeSpan? negativeTtl = null, TimeSpan? errorTtl = null, Func<T, DateTime> expiresUtc = null)
         {
             this.positiveTtl = positiveTtl;
+            this.expiresUtc = expiresUtc;
             this.negativeTtl = negativeTtl ?? TimeSpan.FromMinutes(1);
             this.errorTtl = errorTtl ?? TimeSpan.FromSeconds(15);
             this.utcNow = utcNow ?? (() => DateTime.UtcNow);
@@ -82,12 +84,13 @@ namespace PPPredictor.Core
             catch (Exception ex)
             {
                 result = new CachedResult<T>(entry.Result?.Value, ex, entry.Result?.FetchedAtUtc ?? DateTime.MinValue);
-                ttl = errorTtl;
+                ttl = ex is OperationCanceledException ? TimeSpan.Zero : errorTtl;
             }
             lock (gate)
             {
                 entry.Result = result;
-                entry.ExpiresUtc = utcNow() + ttl;
+                entry.ExpiresUtc = expiresUtc != null && result.Error == null && result.Value != null
+                    ? expiresUtc(result.Value) : utcNow() + ttl;
                 entry.Pending = null;
             }
             completion.TrySetResult(result);

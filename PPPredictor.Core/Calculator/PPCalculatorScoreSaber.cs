@@ -13,13 +13,14 @@ using static PPPredictor.Core.DataType.LeaderBoard.ScoreSaberDataTypes;
 
 namespace PPPredictor.Core.Calculator
 {
-    class PPCalculatorScoreSaber<SSAPI> : PPCalculator where SSAPI : IScoresaberAPI, new()
+    partial class PPCalculatorScoreSaber<SSAPI> : PPCalculator where SSAPI : IScoresaberAPI, new()
     {
         internal static readonly float accumulationConstant = 0.965f;
         private Func<PPPBeatMapInfo, PPPBeatMapInfo> scoreSaberLookUpFunction;
         private readonly SSAPI scoresaberAPI;
         internal override void Dispose()
         {
+            v3?.Dispose();
             if (scoresaberAPI is IDisposable disposable) disposable.Dispose();
             base.Dispose();
         }
@@ -35,6 +36,8 @@ namespace PPPredictor.Core.Calculator
         {
             this.scoreSaberLookUpFunction = scoreSaberLookUpFunction;
             scoresaberAPI = api;
+            if (api is IScoreSaberV3Api client)
+                v3 = new ScoreSaberV3(client, settings, utcNow ?? (() => DateTime.UtcNow));
             mapCache = new TimedAsyncCache<ScoreSaberLeaderboardInfo>(settings?.MapInfoCacheDuration ?? TimeSpan.FromMinutes(5), utcNow);
         }
 
@@ -42,6 +45,7 @@ namespace PPPredictor.Core.Calculator
         {
             try
             {
+                if (mapPool.Id == ScoreSaberV3Api.PoolId) return await v3.Profile(userId.ToString());
                 ScoreSaberPlayer scoreSaberPlayer = await scoresaberAPI.GetPlayer(userId);
                 PPPPlayer player = new PPPPlayer(scoreSaberPlayer);
                 return player;
@@ -76,6 +80,7 @@ namespace PPPredictor.Core.Calculator
         {
             try
             {
+                if (mapPool.Id == ScoreSaberV3Api.PoolId) return await v3.Players((int)fetchIndexPage);
                 List<PPPPlayer> lsPlayer = new List<PPPPlayer>();
                 ScoreSaberPlayerList scoreSaberPlayerCollection = await scoresaberAPI.GetPlayers(fetchIndexPage);
                 foreach (var scoreSaberPlayer in scoreSaberPlayerCollection.players)
@@ -95,6 +100,7 @@ namespace PPPredictor.Core.Calculator
         {
             try
             {
+                if (mapPool.Id == ScoreSaberV3Api.PoolId) return await v3.MapInfo(beatMapInfo, mapPool);
                 if (!string.IsNullOrEmpty(beatMapInfo.CustomLevelHash))
                 {
                     string mode = "Solo" + beatMapInfo.BeatmapKey.serializedName;
@@ -138,6 +144,13 @@ namespace PPPredictor.Core.Calculator
 
         internal override PPPBeatMapInfo ApplyModifiersToBeatmapInfo(PPPBeatMapInfo beatMapInfo, PPPMapPool mapPool, DataType.BeatSaberEncapsulation.GameplayModifiers gameplayModifiers, bool levelFailed = false, bool levelPaused = false)
         {
+            if (mapPool.Id == ScoreSaberV3Api.PoolId && gameplayModifiers != null)
+            {
+                beatMapInfo.V3NoPP = levelFailed || gameplayModifiers.noArrows || gameplayModifiers.noBombs
+                    || gameplayModifiers.enabledObstacleType != DataType.BeatSaberEncapsulation.GameplayModifiers.EnabledObstacleType.All
+                    || gameplayModifiers.songSpeed == DataType.BeatSaberEncapsulation.GameplayModifiers.SongSpeed.Slower
+                    || gameplayModifiers.zenMode;
+            }
             if (beatMapInfo.OldDotsEnabled)
             {
                 beatMapInfo.ModifiedStarRating = new PPPStarRating();
@@ -163,6 +176,26 @@ namespace PPPredictor.Core.Calculator
         {
             PPPMapPool mapPool = new PPPMapPool(MapPoolType.Default, $"", PPCalculatorScoreSaber<ScoresaberAPI>.accumulationConstant, 0, CurveParser.ParseToCurve(new CurveInfo(CurveType.ScoreSaber)));
             if (!_dctMapPool.ContainsKey(mapPool.Id)) _dctMapPool.Add(mapPool.Id, mapPool);
+            if (v3 != null)
+            {
+                _dctMapPool["-1"].MapPoolName = "Default";
+                if (!_dctMapPool.TryGetValue(ScoreSaberV3Api.PoolId, out var pool))
+                    _dctMapPool.Add(ScoreSaberV3Api.PoolId, pool = new PPPMapPool(ScoreSaberV3Api.PoolId,
+                        MapPoolType.Custom, "PPv3", accumulationConstant, -1, new ScoreSaberV3Curve()));
+                pool.Curve = new ScoreSaberV3Curve();
+                if (pool.LsScores != null && pool.ScoreSync.HasCompleteScores)
+                {
+                    if (pool.LsScores.Any(s => s.ScoreId <= 0 || s.LeaderboardId <= 0 || !(s.Pp > 0) || double.IsInfinity(s.Pp))
+                        || pool.DctScorePositionLookup.Count != pool.LsScores.Count)
+                    {
+                        pool.ScoresRequireRefresh = true;
+                        pool.LsScores = new List<ShortScore>();
+                        pool.DctScorePositionLookup.Clear();
+                    }
+                    else pool.V3History = new ScoreSaberV3History(pool.LsScores);
+                }
+                if (pool.ScoreSaberCacheGeneration == Guid.Empty) pool.ScoreSaberCacheGeneration = Guid.NewGuid();
+            }
             return Task.CompletedTask;
         }
 

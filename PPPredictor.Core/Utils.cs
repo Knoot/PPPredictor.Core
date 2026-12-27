@@ -37,7 +37,7 @@ namespace PPPredictor.Core
         // Calculator operations carry their lifetime through existing API adapters without sharing a global token.
         private static readonly AsyncLocal<CancellationToken> requestCancellation = new AsyncLocal<CancellationToken>();
         internal static CancellationToken RequestCancellation { get => requestCancellation.Value; set => requestCancellation.Value = value; }
-        internal static async System.Threading.Tasks.Task<T> GetDataAsync<T>(HttpClient client, Leaderboard leaderboard, string callingMethod, string requestUrl, bool allowNotFound = false) where T : new()
+        internal static async System.Threading.Tasks.Task<T> GetDataAsync<T>(HttpClient client, Leaderboard leaderboard, string callingMethod, string requestUrl, bool allowNotFound = false, int maxRetries = 2) where T : new()
         {
             var cancellation = RequestCancellation;
             for (int attempt = 0; ; attempt++)
@@ -52,7 +52,7 @@ namespace PPPredictor.Core
                         if (allowNotFound && response.StatusCode == System.Net.HttpStatusCode.NotFound) return default(T);
                         Logging.DebugNetworkPrint($"{leaderboard}Network: {response.RequestMessage?.RequestUri}", leaderboard);
                         int status = (int)response.StatusCode;
-                        if (attempt < 2 && (status == 408 || status == 429 || status >= 500))
+                        if (attempt < maxRetries && (status == 408 || status == 429 || status >= 500))
                         {
                             TimeSpan delay = response.Headers.RetryAfter?.Delta
                                 ?? (response.Headers.RetryAfter?.Date - DateTimeOffset.UtcNow)
@@ -73,7 +73,7 @@ namespace PPPredictor.Core
                     }
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
-                catch (Exception ex) when (!receivedResponse && attempt < 2 && (ex is HttpRequestException || ex is TaskCanceledException))
+                catch (Exception ex) when (!receivedResponse && attempt < maxRetries && (ex is HttpRequestException || ex is TaskCanceledException))
                 {
                     await Task.Delay(250 * (attempt + 1), cancellation);
                 }

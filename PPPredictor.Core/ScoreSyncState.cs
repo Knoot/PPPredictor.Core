@@ -21,6 +21,11 @@ namespace PPPredictor.Core
         internal long ScoreRevision, ProfileRevision, ObservedScoreRevision, ObservedProfileRevision;
         internal bool LastFetchWasComplete;
         internal bool LastFetchUnconfirmed;
+        internal bool V3CacheInvalidated;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        internal DateTime V3LastTopCheckUtc;
+
+        internal bool V3TopDue(DateTime now) => now - V3LastTopCheckUtc >= TimeSpan.FromHours(1);
         internal DateTime? FirstMismatchUtc;
         internal int MismatchDirection;
         internal DateTime SuppressMismatchUntilUtc;

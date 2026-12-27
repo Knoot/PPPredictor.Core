@@ -14,6 +14,10 @@ namespace PPPredictor.Core.DataType.Score
         private DateTime _fetchTime;
 
         public string Searchstring { get => _searchstring; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public long ScoreId { get; set; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public long LeaderboardId { get; set; }
         public double Pp { get => _pp; set => _pp = value; }
         public PPPStarRating StarRating { get => _starRating; set => _starRating = value; }
         public DateTime FetchTime { get => _fetchTime; set => _fetchTime = value; }

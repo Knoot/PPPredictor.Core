@@ -38,6 +38,9 @@ namespace PPPredictor.Core.DataType.MapPool
         private string _customLeaderboardUserId;
 
         public string MapPoolName { get => _mapPoolName; set => _mapPoolName = value; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public Guid ScoreSaberCacheGeneration { get; set; }
+        internal Calculator.ScoreSaberV3History V3History { get; set; }
         public int BeatLeaderPPVersion { get; set; }
         // Local implementation revision, not the server's difficulty.ppVersion.
         public int BeatLeaderFormulaRevision { get; set; }

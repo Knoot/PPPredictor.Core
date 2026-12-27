@@ -9,7 +9,7 @@ using static PPPredictor.Core.DataType.LeaderBoard.ScoreSaberDataTypes;
 namespace PPPredictor.Core.API
 {
     [ExcludeFromCodeCoverage]
-    internal class ScoresaberAPI : IScoresaberAPI, IDisposable
+    internal class ScoresaberAPI : IScoresaberAPI, IScoreSaberV3Api, IDisposable
     {
         private static readonly string baseUrl = "https://scoresaber.com/api/";
         private readonly HttpClient client;
@@ -23,6 +23,12 @@ namespace PPPredictor.Core.API
             client.DefaultRequestHeaders.Accept.Add(
                 new MediaTypeWithQualityHeaderValue("application/json"));
             client.BaseAddress = new Uri(baseUrl);
+        }
+
+        public Task<T> GetV3<T>(string path, bool allowNotFound = false) where T : new()
+        {
+            return NetworkUtil.GetDataAsync<T>(client, DataType.Enums.Leaderboard.ScoreSaber, "PPv3", "v2/" + path,
+                allowNotFound, maxRetries: path.Contains("&sort=top&") ? 0 : 2);
         }
 
         public async Task<ScoreSaberPlayerList> GetPlayers(double? page)

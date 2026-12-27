@@ -55,7 +55,8 @@
             Linear,
             Basic,
             Dummy,
-            AccSaber
+            AccSaber,
+            ScoreSaberPPv3
         }
 
         public enum PPGainCalculationType

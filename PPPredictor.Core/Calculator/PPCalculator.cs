@@ -220,8 +220,8 @@ namespace PPPredictor.Core.Calculator
 
         internal virtual string GetUserId() => _settings.UserId;
 
-        internal async Task<bool> GetPlayerScores(PPPMapPool mapPool, int pageSize, int largePageSize, bool fetchOnePage = false, Action<int, int> progressChanged = null, PPPScoreSetData expectedScore = null, bool forceFullRefresh = false, bool allowFullRefresh = true,
-            bool requireAllExpected = false, Action onCommitted = null, ScoreSyncState requiredOwner = null)
+        internal virtual async Task<bool> GetPlayerScores(PPPMapPool mapPool, int pageSize, int largePageSize, bool fetchOnePage = false, Action<int, int> progressChanged = null, PPPScoreSetData expectedScore = null, bool forceFullRefresh = false, bool allowFullRefresh = true,
+            bool requireAllExpected = false, Action onCommitted = null, ScoreSyncState requiredOwner = null, PPPPlayer initialProfile = null)
         {
             ScoreSyncState owner = null;
             try
@@ -404,7 +404,8 @@ namespace PPPredictor.Core.Calculator
             foreach (var pool in _dctMapPool.Values)
             {
                 lock (pool.DataLock)
-                    if (pool.LsScores?.Any(x => x.Searchstring == searchString) == true) pool.ScoresRequireRefresh = true;
+                    if (!(pool.Curve is DataType.Curve.ScoreSaberV3Curve)
+                        && pool.LsScores?.Any(x => x.Searchstring == searchString) == true) pool.ScoresRequireRefresh = true;
             }
         }
 
@@ -684,7 +685,9 @@ namespace PPPredictor.Core.Calculator
             {
                 return value;
             }
-            double mult = CalculateWeightMulitplier(index, mapPool.AccumulationConstant);
+            double mult = mapPool.Curve is DataType.Curve.ScoreSaberV3Curve
+                ? Math.Pow(ScoreSaberV3.Decay, index - 1)
+                : CalculateWeightMulitplier(index, mapPool.AccumulationConstant);
             mapPool.DctWeightLookup[index] = mult;
             return mult;
         }

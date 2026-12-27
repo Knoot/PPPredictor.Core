@@ -24,6 +24,7 @@ namespace PPPredictor.Core
         private readonly object lifetimeGate = new object();
         private Task shutdown;
         private readonly SemaphoreSlim fullSyncGate = new SemaphoreSlim(1, 1);
+        private readonly SemaphoreSlim v3MapGate = new SemaphoreSlim(1, 1);
         public bool IsDisposed => Volatile.Read(ref disposed) != 0;
 
         public CalculatorInstance(Settings settings)
@@ -59,6 +60,8 @@ namespace PPPredictor.Core
             Dispose();
             await fullSyncGate.WaitAsync().ConfigureAwait(false);
             fullSyncGate.Release();
+            await v3MapGate.WaitAsync().ConfigureAwait(false);
+            v3MapGate.Dispose();
             foreach (var calculator in dctCalculator.Values)
             {
                 await calculator.Semaphore.WaitAsync().ConfigureAwait(false);
@@ -233,6 +236,41 @@ namespace PPPredictor.Core
             }
         }
 
+        internal bool IsV3TopDue()
+        {
+            var (calculator, pool) = GetCalculatorAndMapPool(Leaderboard.ScoreSaber, ScoreSaberV3Api.PoolId);
+            lock (pool.DataLock) return calculator.EnsureOwner(pool).V3TopDue(DateTime.UtcNow);
+        }
+
+        internal bool IsV3MapCurrent(PPPBeatMapInfo map)
+        {
+            if (map?.V3Map == null) return false;
+            var pool = GetCalculator(Leaderboard.ScoreSaber).GetMapPoolById(ScoreSaberV3Api.PoolId);
+            lock (pool.DataLock)
+            {
+                var age = DateTime.UtcNow - map.V3Map.FetchedUtc;
+                return pool.ScoreSaberCacheGeneration == map.V3Map.Generation
+                    && age >= TimeSpan.Zero && age < settings.ScoreSaberV3CacheDuration;
+            }
+        }
+
+        internal Func<double, PPGainResult> CaptureV3Gain(string key, out double? best)
+        {
+            best = null;
+            var (calculator, pool) = GetCalculatorAndMapPool(Leaderboard.ScoreSaber, ScoreSaberV3Api.PoolId);
+            lock (pool.DataLock)
+            {
+                calculator.EnsureOwner(pool);
+                if (!calculator.HasScoreDataForPPGain(pool)) return null;
+                var history = pool.V3History;
+                var total = pool.CurrentPlayer.Pp;
+                var type = settings.PpGainCalculationType;
+                var status = pool.HasRefreshFailure ? PPGainStatus.Cached : PPGainStatus.Available;
+                best = history.Best(key);
+                return raw => history.Gain(key, raw, total, type, status);
+            }
+        }
+
         public bool HasScoreDataForPPGain(Leaderboard leaderBoard, string mapPoolId)
         {
             (PPCalculator calculator, PPPMapPool mapPool) = GetCalculatorAndMapPool(leaderBoard, mapPoolId);
@@ -312,7 +350,8 @@ namespace PPPredictor.Core
         public async Task<PPPBeatMapInfo> GetBeatMapInfoAsync(Leaderboard leaderBoard, string mapPoolId, PPPBeatMapInfo beatMapInfo)
         {
             (PPCalculator calculator, PPPMapPool mapPool) = GetCalculatorAndMapPool(leaderBoard, mapPoolId);
-            var i = await SemaphoreFunction(calculator.Semaphore,
+            var gate = leaderBoard == Leaderboard.ScoreSaber && mapPoolId == ScoreSaberV3Api.PoolId ? v3MapGate : calculator.Semaphore;
+            var i = await SemaphoreFunction(gate,
                 () => Task.Run(() => calculator.GetBeatMapInfoAsync(beatMapInfo, mapPool))
             );
             return i;
@@ -464,7 +503,8 @@ namespace PPPredictor.Core
 
         public void RegisterExpectedScore(Leaderboard board, string poolId, PPPScoreSetData score)
         {
-            if (string.IsNullOrEmpty(score.hash) || !CanSync(board, poolId)) return;
+            if (string.IsNullOrEmpty(score.hash) || !CanSync(board, poolId)
+                || (board == Leaderboard.ScoreSaber && poolId == ScoreSaberV3Api.PoolId)) return;
             var (calculator, pool) = GetCalculatorAndMapPool(board, poolId);
             lock (pool.DataLock)
             {
@@ -593,7 +633,7 @@ namespace PPPredictor.Core
                                 {
                                     calculator.CommitPlayer(pool, player, false);
                                     owner.Complete(DateTime.UtcNow);
-                                }, requiredOwner: owner);
+                                }, requiredOwner: owner, initialProfile: player);
                             if (scores) return true;
                             lock (pool.DataLock)
                                 if (!calculator.IsCurrentOwner(pool, owner) || !owner.LastFetchUnconfirmed) break;

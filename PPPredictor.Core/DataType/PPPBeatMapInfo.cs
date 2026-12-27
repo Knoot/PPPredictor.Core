@@ -7,6 +7,8 @@
         BeatSaberEncapsulation.BeatmapKey _beatmapkey;
         string _customLevelHash;
         double _maxPP = -1;
+        internal Curve.ScoreSaberV3Map V3Map { get; set; }
+        internal bool V3NoPP { get; set; }
         string _selectedMapSearchString;
         bool _oldDotsEnabled;
 
@@ -45,6 +47,8 @@
             BaseStarRating = BaseStarRating?.Copy(),
             ModifiedStarRating = ModifiedStarRating?.Copy(),
             MaxPP = MaxPP,
+            V3Map = V3Map,
+            V3NoPP = V3NoPP,
             CalculationBlockReason = CalculationBlockReason,
             SelectedMapSearchString = SelectedMapSearchString,
             OldDotsEnabled = OldDotsEnabled,

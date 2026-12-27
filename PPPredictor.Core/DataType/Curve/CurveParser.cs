@@ -106,6 +106,8 @@ namespace PPPredictor.Core.DataType.Curve
         {
             switch (curveInfo.CurveType)
             {
+                case CurveType.ScoreSaberPPv3:
+                    return new ScoreSaberV3Curve();
                 case CurveType.ScoreSaber:
                     return new CustomPPPCurve(arrPPCurveScoreSaber, CurveType.ScoreSaber, basePPMultiplierScoreSaber);
                 case CurveType.BeatLeader:

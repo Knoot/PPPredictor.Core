@@ -48,6 +48,9 @@ namespace PPPredictor.Core
         internal string PlatformAccountId => string.IsNullOrWhiteSpace(platformUserId) ? userId ?? string.Empty : platformUserId;
         internal int RefetchMapInfoAfterDays { get => refetchMapInfoAfterDays; set => refetchMapInfoAfterDays = value; }
         internal TimeSpan MapInfoCacheDuration { get; set; } = TimeSpan.FromMinutes(5);
+        internal string ScoreSaberV3CachePath { get; set; }
+        internal Func<System.Threading.CancellationToken> ScoreSaberV3MenuToken { get; set; }
+        internal TimeSpan ScoreSaberV3CacheDuration { get; set; } = TimeSpan.FromDays(1);
         internal TimeSpan PlayerRankingCacheDuration { get; set; } = TimeSpan.FromMinutes(5);
         internal string AccSaberMapCachePath { get => accSaberMapCachePath; set => accSaberMapCachePath = value; }
     }
