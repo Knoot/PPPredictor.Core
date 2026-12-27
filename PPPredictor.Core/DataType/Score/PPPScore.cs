@@ -61,6 +61,8 @@ namespace PPPredictor.Core.DataType.Score
             timeSet = new DateTime(1970, 1, 1).AddSeconds(playerScore.time);
             pp = playerScore.cr_received;
             var (hash, diff, mode) = PPCalculatorHitBloq<HitbloqAPI>.ParseHashDiffAndMode(playerScore.song_id);
+            if (string.IsNullOrWhiteSpace(hash))
+                throw new InvalidOperationException("HitBloq returned a score without a valid map key.");
             songHash = hash;
             difficulty = ParsingUtil.ParseDifficultyNameToInt(diff);
             gameMode = mode;

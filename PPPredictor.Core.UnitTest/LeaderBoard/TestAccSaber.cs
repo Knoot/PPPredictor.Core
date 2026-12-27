@@ -113,6 +113,40 @@ namespace UnitTests.LeaderBoard
             Assert.AreEqual(100d, calculator.GetPlayerScorePPGain(Target, 100, pool).PpGainWeighted);
         }
 
+        [TestMethod]
+        [DoNotParallelize]
+        public async Task WeakerReplayDoesNotRenewOrInheritAnExpiredExpectation()
+        {
+            const Leaderboard board = Leaderboard.AccSaber;
+            var calculator = await CalculatorInstance.CreateAsyncMock<MockScoreSaberApi, MockBeatLeader, MockHitBloq, RestoreApi>(
+                Settings(), new(), _ => new PPPBeatMapInfo());
+            try
+            {
+                var pool = calculator.GetCalculator(board).GetMapPoolById("overall");
+                var replay = new PPPScoreSetData { hash = Target, userId = "123", score = 900 };
+                calculator.RegisterExpectedScore(board, pool.Id, new PPPScoreSetData { hash = Target, userId = "123", score = 1000 });
+                var pending = pool.ScoreSync.ExpectedScores[Target];
+                pending.RegisteredAtUtc = DateTime.UtcNow.AddMinutes(-14);
+                calculator.RegisterExpectedScore(board, pool.Id, replay);
+                Assert.AreSame(pending, pool.ScoreSync.ExpectedScores[Target]);
+                Assert.AreEqual(1000L, pending.score);
+
+                pending.RegisteredAtUtc = DateTime.UtcNow.AddMinutes(-16);
+                calculator.RegisterExpectedScore(board, pool.Id, new PPPScoreSetData { hash = Target, userId = "123", score = 1000 });
+                Assert.AreSame(pending, pool.ScoreSync.ExpectedScores[Target]);
+                Assert.IsTrue(ScoreSyncState.IsExpectationExpired(pending, DateTime.UtcNow));
+                calculator.RegisterExpectedScore(board, pool.Id, replay);
+                Assert.AreEqual(900L, pool.ScoreSync.ExpectedScores[Target].score);
+                RestoreApi.Latest.Scores.Add(Score("TARGET", 100, "tech", 900));
+                calculator.RequestFullScoreSync(board, pool.Id, FullScoreSyncReason.ScoreSubmitted);
+                Assert.IsTrue(await calculator.SynchronizeScores(board, pool.Id, default));
+                Assert.AreEqual(1, RestoreApi.Latest.OverallFetches);
+                Assert.AreEqual(0, pool.ScoreSync.ExpectedScores.Count);
+                Assert.AreEqual(100d, calculator.GetPersonalBest(board, pool.Id, Target));
+            }
+            finally { await calculator.ShutdownAsync(); }
+        }
+
         [DataTestMethod]
         [DataRow(true, false)]
         [DataRow(false, true)]

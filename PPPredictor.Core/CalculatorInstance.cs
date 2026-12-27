@@ -384,6 +384,25 @@ namespace PPPredictor.Core
         private static bool CanSync(Leaderboard board, string poolId) => board != Leaderboard.NoLeaderboard
             && !((board == Leaderboard.HitBloq || board == Leaderboard.AccSaber) && poolId == "-1");
 
+        internal List<string> GetScoreRefreshPoolIds(Leaderboard board, string selectedPoolId)
+        {
+            var calculator = GetCalculator(board);
+            var ids = new List<string>();
+            foreach (var pool in calculator._dctMapPool.Values)
+            {
+                if (!CanSync(board, pool.Id)) continue;
+                lock (pool.DataLock)
+                {
+                    var owner = calculator.EnsureOwner(pool);
+                    // A refresh flag alone can come from first owner assignment in older saves.
+                    if (pool.Id == selectedPoolId || pool.HasScoreDataFetched || owner.PendingReason != FullScoreSyncReason.None
+                        || owner.ExpectedScores.Count > 0)
+                        ids.Add(pool.Id);
+                }
+            }
+            return ids;
+        }
+
         public FullScoreSyncReason GetRequiredFullSync(Leaderboard board, string poolId, bool afterScore = false)
         {
             if (!CanSync(board, poolId)) return FullScoreSyncReason.None;
@@ -455,14 +474,26 @@ namespace PPPredictor.Core
                 owner.ExpectedScores.TryGetValue(score.hash, out var previous);
                 bool hasId = score.scoreId > 0;
                 if (hasId && previous?.scoreId == score.scoreId && previous.score == score.score) return;
-                bool mergeThresholds = !hasId && !(previous?.scoreId > 0);
+                var now = DateTime.UtcNow;
+                double? pp = score.pp;
+                long? value = score.score;
+                if (!hasId && previous != null && !(previous.scoreId > 0))
+                {
+                    // A duplicate must not extend the window, even while a full fetch is in flight.
+                    if (!ScoreSyncState.IsExpectationExpired(previous, now))
+                    {
+                        if (!pp.HasValue || previous.pp > pp) pp = previous.pp;
+                        if (!value.HasValue || previous.score > value) value = previous.score;
+                    }
+                    if (previous.pp == pp && previous.score == value) return;
+                }
                 owner.ExpectedScores[score.hash] = new PPPScoreSetData
                 {
                     hash = score.hash,
-                    pp = mergeThresholds && previous?.pp.HasValue == true && (!score.pp.HasValue || previous.pp > score.pp) ? previous.pp : score.pp,
-                    score = mergeThresholds && previous?.score.HasValue == true && (!score.score.HasValue || previous.score > score.score) ? previous.score : score.score,
+                    pp = pp,
+                    score = value,
                     scoreId = hasId ? score.scoreId : null,
-                    RegisteredAtUtc = DateTime.UtcNow
+                    RegisteredAtUtc = now
                 };
                 owner.ResetMismatch();
             }

@@ -50,6 +50,8 @@ namespace PPPredictor.Core.Calculator
         public PPCalculatorHitBloq(Dictionary<string, PPPMapPool> dctMapPool, Settings settings) : base(dctMapPool, settings, Leaderboard.HitBloq)
         {
             hitbloqapi = new HBAPI();
+            foreach (var pool in _dctMapPool.Values)
+                if (pool.Curve.IsDummy) pool.DtUtcLastRefresh = DateTime.MinValue;
         }
 
         internal override PPPBeatMapInfo ApplyModifiersToBeatmapInfo(PPPBeatMapInfo beatMapInfo, PPPMapPool mapPool, DataType.BeatSaberEncapsulation.GameplayModifiers gameplayModifiers, bool levelFailed = false, bool levelPaused = false)
@@ -262,7 +264,16 @@ namespace PPPredictor.Core.Calculator
                     mapPool.DctWeightLookup.Clear();
                     RecalculateScoreWeightedSum(mapPool);
                 }
-                if (curve != null) mapPool.Curve = curve;
+                if (curve != null && !curve.HasSameHitBloqFormula(mapPool.Curve))
+                {
+                    // A new CR formula cannot be applied to already awarded CR using weights alone.
+                    if (mapPool.LsScores?.Count > 0)
+                    {
+                        mapPool.ScoresRequireRefresh = true;
+                        mapPool.ScoreSync.Request(FullScoreSyncReason.RatingChanged);
+                    }
+                    mapPool.Curve = curve;
+                }
             }
         }
 

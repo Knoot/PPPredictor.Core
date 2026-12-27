@@ -106,7 +106,8 @@ namespace PPPredictor.Core.Calculator
             pool.DctScorePositionLookup.Clear();
             pool.DtLastScoreSet = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
             pool.HasScoreDataFetched = false;
-            pool.ScoresRequireRefresh = true;
+            // Missing history is requested on demand. A new owner has no stale scores to refresh.
+            pool.ScoresRequireRefresh = pool.BeatLeaderSessionRebasePending;
             pool.ScoreRefreshFailed = false;
             pool.ProfileRefreshFailed = false;
             pool.CurrentPlayer = new PPPPlayer(true);
@@ -637,6 +638,7 @@ namespace PPPredictor.Core.Calculator
 
         internal double? GetPersonalBest(string mapSearchString, PPPMapPool mapPool)
         {
+            if (_leaderboardInfo.Leaderboard == Leaderboard.HitBloq && mapPool.ScoresRequireRefresh) return null;
             ShortScore score = mapPool.LsScores?.Find(x => x.Searchstring == mapSearchString);
             if (score != null)
             {

@@ -111,6 +111,7 @@ namespace PPPredictor.Core.DataType.Curve
                 case CurveType.BeatLeader:
                     return new BeatLeaderPPPCurve();
                 case CurveType.Linear:
+                    if (!CustomPPPCurve.IsValidLinear(curveInfo.ArrPPCurve)) return CustomPPPCurve.CreateDummyPPPCurve();
                     return new CustomPPPCurve(curveInfo.ArrPPCurve, CurveType.Linear, curveInfo.BasePPMultiplier.GetValueOrDefault());
                 case CurveType.Basic:
                     return CustomPPPCurve.CreateBasicPPPCurve(curveInfo.BasePPMultiplier.GetValueOrDefault(), curveInfo.Baseline, curveInfo.Exponential, curveInfo.Cutoff);

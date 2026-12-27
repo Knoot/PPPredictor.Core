@@ -252,6 +252,31 @@ namespace UnitTests.Data
         }
 
         [TestMethod]
+        public async Task HitBloqReconnectSkipsUnusedPoolsAfterOwnerAssignmentAndRestore()
+        {
+            const Leaderboard board = Leaderboard.HitBloq;
+            var pool = CachedPool("existing", PlatformA, HitBloqA);
+            var calculator = await Create(board, pool, NativeA, PlatformA);
+            try
+            {
+                Assert.IsFalse(calculator.RequiresScoreRefresh(board, "new"));
+                CollectionAssert.AreEquivalent(new[] { "existing", "new" }, calculator.GetScoreRefreshPoolIds(board, "new"));
+                calculator.AssignSettings(Active(board, NativeB, PlatformB));
+                CollectionAssert.AreEqual(new[] { "existing" }, calculator.GetScoreRefreshPoolIds(board, "existing"));
+                var unused = calculator.GetCalculator(board).GetMapPoolById("new");
+                unused.ScoresRequireRefresh = true; // Old saves marked every pool on first assignment.
+                foreach (string id in calculator.GetScoreRefreshPoolIds(board, "existing"))
+                    calculator.RequestFullScoreSync(board, id, calculator.GetRequiredFullSync(board, id));
+                Assert.AreEqual("existing", calculator.GetPendingFullSyncs().Single().PoolId);
+                Assert.IsTrue(await calculator.SynchronizeScores(board, "existing", default));
+                Assert.AreEqual(1, HitApi.ProfileIds.Count);
+                Assert.AreEqual(1, HitApi.ScoreIds.Count);
+                CollectionAssert.AreEqual(new[] { "existing" }, calculator.GetScoreRefreshPoolIds(board, "-1"));
+            }
+            finally { await calculator.ShutdownAsync(); }
+        }
+
+        [TestMethod]
         public async Task HitBloqReplacesSavedMappingInEveryPoolAndUsesProviderIdForPersonalRequests()
         {
             const Leaderboard board = Leaderboard.HitBloq;

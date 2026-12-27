@@ -91,8 +91,8 @@ namespace UnitTests.Data
         {
             List<HitBloqScores> scoreList = new List<HitBloqScores>
             {
-                new HitBloqScores(),
-                new HitBloqScores()
+                new HitBloqScores { song_id = "TOP_ep_s", cr_received = 100 },
+                new HitBloqScores { song_id = "LOW_ex_s", cr_received = 80 }
             };
             PPPScoreCollection pPPScoreCollection = new PPPScoreCollection(scoreList, 1);
             Assert.IsNotNull(pPPScoreCollection.LsPPPScore, "LsPPPScore should exist");

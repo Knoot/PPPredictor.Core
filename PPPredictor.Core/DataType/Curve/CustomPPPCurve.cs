@@ -15,6 +15,9 @@ namespace PPPredictor.Core.DataType.Curve
         private readonly double? baseline;
         private readonly double? exponential;
         private readonly double? cutoff;
+        private double BasicBaseline => baseline ?? 0.78;
+        private double BasicCutoff => cutoff ?? 0.5;
+        private double BasicExponential => exponential ?? 2.5;
         private readonly bool _isDummy;
         public bool IsDummy { get => _isDummy; }
 
@@ -34,18 +37,40 @@ namespace PPPredictor.Core.DataType.Curve
             this.cutoff = cutoff;
         }
 
+        internal static bool IsValidLinear(List<(double, double)> points)
+        {
+            if (points == null || points.Count < 2) return false;
+            double previous = double.PositiveInfinity;
+            foreach (var (x, y) in points)
+            {
+                if (!Finite(x) || !Finite(y) || x >= previous) return false;
+                previous = x;
+            }
+            return true;
+        }
+
+        private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+        internal bool HasSameHitBloqFormula(IPPPCurve other)
+        {
+            if (!(other is CustomPPPCurve old) || old.IsDummy || old.curveType != curveType
+                || old.basePPMultiplier != basePPMultiplier) return false;
+            if (curveType == CurveType.Linear) return arrPPCurve.SequenceEqual(old.arrPPCurve);
+            return curveType == CurveType.Basic && BasicBaseline == old.BasicBaseline
+                && BasicCutoff == old.BasicCutoff && BasicExponential == old.BasicExponential;
+        }
+
         public CustomPPPCurve(HitBloqCrCurve crCurve)
         {
-            switch (crCurve.type?.ToLower())
+            switch (crCurve.type?.ToLowerInvariant())
             {
                 case "linear":
-                    arrPPCurve = new List<(double, double)>();
-                    for (int i = 0; i < crCurve.points.Count; i++)
-                    {
-                        arrPPCurve.Add((crCurve.points[i][0], crCurve.points[i][1]));
-
-                    }
+                    if (crCurve.points == null || crCurve.points.Any(point => point == null || point.Length < 2))
+                        throw new InvalidOperationException("HitBloq returned incomplete CR curve points.");
+                    arrPPCurve = crCurve.points.Select(point => (point[0], point[1])).ToList();
                     arrPPCurve.Reverse();
+                    if (!IsValidLinear(arrPPCurve))
+                        throw new InvalidOperationException("HitBloq returned an invalid linear CR curve.");
                     this.curveType = CurveType.Linear;
                     break;
                 case "basic":
@@ -54,6 +79,8 @@ namespace PPPredictor.Core.DataType.Curve
                     this.cutoff = crCurve.cutoff;
                     this.exponential = crCurve.exponential;
                     break;
+                default:
+                    throw new InvalidOperationException("HitBloq returned an unknown CR curve type.");
             }
             basePPMultiplier = 50;
         }
@@ -146,9 +173,9 @@ namespace PPPredictor.Core.DataType.Curve
 
         private double BasicCurveCalculatePPatPercentage(PPPBeatMapInfo beatMapInfo, double percentage)
         {
-            double baseline = (this.baseline ?? 0.78) * 100f;
-            double cutoff = this.cutoff ?? 0.5f;
-            double exponential = this.exponential ?? 2.5f;
+            double baseline = BasicBaseline * 100f;
+            double cutoff = BasicCutoff;
+            double exponential = BasicExponential;
 
             double multiplier;
             if(percentage < baseline)

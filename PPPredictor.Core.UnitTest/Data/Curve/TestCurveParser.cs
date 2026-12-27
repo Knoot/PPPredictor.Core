@@ -1,4 +1,5 @@
 ﻿using PPPredictor.Core.DataType.Curve;
+using PPPredictor.Core.DataType;
 using static PPPredictor.Core.DataType.Enums;
 
 namespace UnitTests.Data.Curve
@@ -25,9 +26,21 @@ namespace UnitTests.Data.Curve
         [TestMethod]
         public void ParseToCurveLinear()
         {
-            var curve = CurveParser.ParseToCurve(new CurveInfo(CurveType.Linear));
+            var curve = CurveParser.ParseToCurve(new CurveInfo(CurveType.Linear, new() { (1, 1), (0, 0) }, 50));
             Assert.IsInstanceOfType(curve, typeof(CustomPPPCurve));
             Assert.IsFalse(curve.IsDummy);
+            var map = new PPPBeatMapInfo(new PPPBeatMapInfo(), new PPPStarRating(2));
+            Assert.AreEqual(75d, curve.CalculatePPatPercentage(map, 75, false, false));
+        }
+
+        [TestMethod]
+        public void InvalidSavedLinearCurveIsUnavailable()
+        {
+            Assert.IsTrue(CurveParser.ParseToCurve(new CurveInfo(CurveType.Linear)).IsDummy);
+            Assert.IsTrue(CurveParser.ParseToCurve(new CurveInfo(CurveType.Linear, new(), 50)).IsDummy);
+            Assert.IsTrue(CurveParser.ParseToCurve(new CurveInfo(CurveType.Linear, new() { (1, 1) }, 50)).IsDummy);
+            Assert.IsTrue(CurveParser.ParseToCurve(new CurveInfo(CurveType.Linear, new() { (1, 1), (1, 0) }, 50)).IsDummy);
+            Assert.IsTrue(CurveParser.ParseToCurve(new CurveInfo(CurveType.Linear, new() { (1, double.NaN), (0, 0) }, 50)).IsDummy);
         }
 
         [TestMethod]

@@ -52,7 +52,9 @@ namespace PPPredictor.Core.DataType.LeaderBoard
 
         public class HitBloqScores
         {
+            [Newtonsoft.Json.JsonProperty(Required = Newtonsoft.Json.Required.Always)]
             public float cr_received { get; set; }
+            [Newtonsoft.Json.JsonProperty(Required = Newtonsoft.Json.Required.Always)]
             public string song_id { get; set; }
             public long time { get; set; }
         }
