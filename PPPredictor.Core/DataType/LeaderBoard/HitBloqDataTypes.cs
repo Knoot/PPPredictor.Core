@@ -23,6 +23,7 @@ namespace PPPredictor.Core.DataType.LeaderBoard
 
         public class HitBloqMapPoolDetails
         {
+            [Newtonsoft.Json.JsonProperty(Required = Newtonsoft.Json.Required.Always)]
             public float accumulation_constant { get; set; }
             public HitBloqCrCurve cr_curve { get; set; }
             public List<string> leaderboard_id_list { get; set; }

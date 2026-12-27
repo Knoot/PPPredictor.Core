@@ -245,14 +245,24 @@ namespace PPPredictor.Core.Calculator
 
         override internal async Task InternalUpdateMapPoolDetails(PPPMapPool mapPool)
         {
-            if (mapPool.MapPoolType != MapPoolType.Default) //Filter out default 
+            if (mapPool.MapPoolType == MapPoolType.Default) return;
+
+            var details = await hitbloqapi.GetHitBloqMapPoolDetails(mapPool.Id, 0);
+            float decay = details.accumulation_constant;
+            if (float.IsNaN(decay) || float.IsInfinity(decay))
+                throw new InvalidOperationException("HitBloq returned a non-finite accumulation constant.");
+            var curve = details.cr_curve == null ? null : new CustomPPPCurve(details.cr_curve);
+
+            lock (mapPool.DataLock)
             {
-                HitBloqMapPoolDetails mapPoolDetails = await this.hitbloqapi.GetHitBloqMapPoolDetails(mapPool.Id, 0);
-                mapPool.AccumulationConstant = mapPoolDetails.accumulation_constant;
-                if(mapPoolDetails.cr_curve != null)
+                NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
+                if (mapPool.AccumulationConstant != decay)
                 {
-                    mapPool.Curve = new CustomPPPCurve(mapPoolDetails.cr_curve);
+                    mapPool.AccumulationConstant = decay;
+                    mapPool.DctWeightLookup.Clear();
+                    RecalculateScoreWeightedSum(mapPool);
                 }
+                if (curve != null) mapPool.Curve = curve;
             }
         }
 
