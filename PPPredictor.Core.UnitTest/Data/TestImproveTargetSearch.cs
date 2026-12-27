@@ -23,6 +23,7 @@ namespace UnitTests.Data
         {
             var pool = new PPPMapPool { AccumulationConstant = 0.965f, CurrentPlayer = new PPPPlayer { Pp = 100 } };
             pool.LsScores.Add(new ShortScore("TARGET", 100));
+            pool.ScoreSync.HasCompleteScores = true;
             var calculator = Calculator(pool);
             var gain = calculator.GetPlayerScorePPGain("TARGET", 100 + delta, pool);
             Assert.AreEqual(delta, gain.PpGainWeighted, 1e-10);
@@ -38,6 +39,7 @@ namespace UnitTests.Data
         {
             var pool = new PPPMapPool { AccumulationConstant = 0.965f, CurrentPlayer = new PPPPlayer { Pp = 1000 } };
             pool.LsScores.AddRange(new[] { new ShortScore("TOP", 300), new ShortScore("TARGET", 250), new ShortScore("LOW", 200) });
+            pool.ScoreSync.HasCompleteScores = true;
             var calculator = Calculator(pool);
             double Gain(double raw) => calculator.GetPlayerScorePPGain(map, raw, pool).PpGainWeighted;
             var target = ImproveTargetSearch.FindRawPP(Gain, weightedTarget, 1000);

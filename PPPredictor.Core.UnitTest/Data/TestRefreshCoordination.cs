@@ -154,6 +154,7 @@ namespace UnitTests.Data
         {
             var pool = new PPPMapPool { AccumulationConstant = 0.965f, CurrentPlayer = new PPPPlayer { Pp = 200 } };
             pool.LsScores.Add(new ShortScore("OLD_SOLOSTANDARD_9", 200));
+            pool.ScoreSync.HasCompleteScores = true;
             var networkEntered = Signal();
             var releaseNetwork = Signal();
             var commitEntered = Signal();
@@ -169,6 +170,7 @@ namespace UnitTests.Data
                 await networkEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 var duringHttp = await Task.Run(() => calculator.GetPlayerScorePPGain("OLD_SOLOSTANDARD_9", 200, pool))
                     .WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.IsTrue(duringHttp.HasGain);
                 Assert.AreEqual(0d, duringHttp.PpGainWeighted);
                 releaseNetwork.SetResult(true);
                 await commitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -182,7 +184,9 @@ namespace UnitTests.Data
                 Assert.IsFalse(duringCommit.IsCompleted);
                 releaseCommit.Set();
                 await refresh.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.AreEqual(0d, (await duringCommit).PpGainWeighted);
+                var committed = await duringCommit;
+                Assert.IsTrue(committed.HasGain);
+                Assert.AreEqual(0d, committed.PpGainWeighted);
                 Assert.AreEqual(pool.LsScores.Count, pool.DctScorePositionLookup.Count);
                 Assert.AreEqual(1, pool.LsScores.Count, "The complete response must remove scores absent from the server snapshot.");
                 Assert.AreEqual(300, pool.LsScores.Last().WeightedSum);

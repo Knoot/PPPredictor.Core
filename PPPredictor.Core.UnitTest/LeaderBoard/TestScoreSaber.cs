@@ -143,6 +143,7 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
             dctMapPool["-1"].CurrentPlayer.Pp = 7643.94898356585;
             dctMapPool["-1"].ScoreSync.OwnerId = "123";
             dctMapPool["-1"].ScoreSync.PlatformOwnerId = "123";
+            dctMapPool["-1"].ScoreSync.HasCompleteScores = true;
 
             Dictionary<string, DataType.LeaderBoard.LeaderboardData> dct = new Dictionary<string, DataType.LeaderBoard.LeaderboardData>();
             dct.Add(Enums.Leaderboard.ScoreSaber.ToString(), new DataType.LeaderBoard.LeaderboardData() { DctMapPool = dctMapPool });

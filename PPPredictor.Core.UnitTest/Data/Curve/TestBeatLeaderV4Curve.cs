@@ -201,18 +201,22 @@ namespace UnitTests.Data.Curve
             var calculator = new PPCalculatorBeatLeader<MockBeatLeader>(null, null!);
             try
             {
-                var pool = new PPPMapPool();
                 var curve = new BeatLeaderPPPCurve();
+                var pool = new PPPMapPool { Curve = curve };
                 var valid = calculator.ApplyModifiersToBeatmapInfo(new PPPBeatMapInfo(new PPPBeatMapInfo(), rating),
                     pool, new GameplayModifiers(), false, false);
                 Assert.AreEqual(PPCalculationBlockReason.None, valid.CalculationBlockReason);
                 Assert.IsTrue(curve.CalculateMaxPP(valid) > 0);
+                Assert.IsTrue(calculator.CalculateRawPPForPrediction(valid, pool, 95, false, false) > 0);
+                Assert.AreEqual(0d, calculator.CalculateRawPPForPrediction(valid, pool, 95, true, false));
                 difficulty.stars = 8;
                 var stale = new PPPBeatMapInfo(new PPPBeatMapInfo(), new PPPStarRating(difficulty));
                 Assert.AreEqual(0d, curve.CalculateMaxPP(stale), "Direct callers must not bypass the ratings check.");
                 stale = calculator.ApplyModifiersToBeatmapInfo(stale, pool, new GameplayModifiers(), false, false);
                 Assert.AreEqual(PPCalculationBlockReason.IncompatibleBeatLeaderRatings, stale.CalculationBlockReason);
                 Assert.AreEqual(0d, curve.CalculateMaxPP(stale));
+                Assert.IsTrue(stale.BaseStarRating.IsRanked());
+                Assert.IsNull(calculator.CalculateRawPPForPrediction(stale, pool, 95, false, false));
             }
             finally { calculator.Dispose(); }
         }

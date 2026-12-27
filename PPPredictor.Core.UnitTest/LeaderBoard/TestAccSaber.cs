@@ -186,6 +186,8 @@ namespace UnitTests.LeaderBoard
                 Assert.AreEqual(FullScoreSyncReason.None, restored.GetRequiredFullSync(board, overall));
                 Assert.AreEqual(0, restored.GetPendingFullSyncs().Count);
 
+                Assert.IsFalse(restored.GetPlayerScorePPGain(board, overall, "MISSING_SOLOSTANDARD_9", 100).HasGain);
+
                 double candidate = hasScores ? 250 : 100;
                 double expected = Total(scores.Where(x => x.songHash != "TARGET").Append(Score("TARGET", candidate, "tech"))) - Total(scores);
                 double Gain(double pp) => restored.GetPlayerScorePPGain(board, overall, Target, pp).PpGainWeighted;

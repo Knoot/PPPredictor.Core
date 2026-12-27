@@ -2,6 +2,7 @@ using PPPredictor.Core;
 using PPPredictor.Core.Calculator;
 using PPPredictor.Core.DataType;
 using PPPredictor.Core.DataType.MapPool;
+using PPPredictor.Core.DataType.Score;
 using PPPredictor.Core.UnitTest.MockService;
 using static PPPredictor.Core.DataType.Enums;
 
@@ -39,6 +40,47 @@ namespace UnitTests.Data
             Assert.AreEqual(50, result.RankCountry);
             Assert.AreEqual(0, result.RankGainGlobal);
             Assert.AreEqual(0, result.RankGainCountry);
+            Assert.AreEqual(0, calculator.Calls);
+        }
+
+        [TestMethod]
+        public async Task MissingOrInvalidatedScoreHistoryCannotPredictTheCurrentRank()
+        {
+            var pool = Pool();
+            var calculator = new Calculator(pool);
+            var prediction = calculator.GetPlayerScorePPGain("MAP", 140, pool);
+            Assert.AreEqual(PPGainStatus.Unavailable, prediction.Status);
+            Assert.IsFalse((await calculator.GetPlayerRankGain(prediction.PpTotal, pool, prediction)).HasGlobalRank);
+
+            pool.LsScores.Add(new ShortScore("MAP", 100));
+            Assert.IsFalse(calculator.GetPlayerScorePPGain("MAP", 140, pool).HasGain);
+            pool.ScoreSync.HasCompleteScores = true;
+            pool.ScoresRequireRefresh = true;
+            prediction = calculator.GetPlayerScorePPGain("MAP", 140, pool);
+            Assert.AreEqual(PPGainStatus.Unavailable, prediction.Status);
+            Assert.IsFalse((await calculator.GetPlayerRankGain(prediction.PpTotal, pool, prediction)).HasGlobalRank);
+            Assert.AreEqual(0, calculator.Calls);
+        }
+
+        [TestMethod]
+        public async Task CompleteHistoryConfirmsZeroGainAndKeepsRankWhenRefreshFails()
+        {
+            var pool = Pool();
+            pool.LsScores.Add(new ShortScore("MAP", 100));
+            pool.ScoreSync.HasCompleteScores = true;
+            var calculator = new Calculator(pool);
+
+            var fresh = calculator.GetPlayerScorePPGain("MAP", 100, pool);
+            Assert.AreEqual(PPGainStatus.Available, fresh.Status);
+            Assert.AreEqual(0d, fresh.PpGainWeighted);
+
+            pool.ScoreRefreshFailed = true;
+            var cached = calculator.GetPlayerScorePPGain("MAP", 100, pool);
+            Assert.AreEqual(PPGainStatus.Cached, cached.Status);
+            Assert.AreEqual(0d, cached.PpGainWeighted);
+            var rank = await calculator.GetPlayerRankGain(cached.PpTotal, pool, cached);
+            Assert.IsTrue(rank.HasGlobalRank);
+            Assert.AreEqual(50, rank.RankGlobal);
             Assert.AreEqual(0, calculator.Calls);
         }
 
@@ -117,6 +159,21 @@ namespace UnitTests.Data
             Assert.IsFalse(result.HasGlobalRank);
             Assert.AreEqual(DateTime.MinValue, pool.PlayerRankingsFetchedAtUtc);
             Assert.AreEqual(0, pool.LsPlayerRankings.Count);
+        }
+
+        [TestMethod]
+        public async Task ScoreInvalidationDuringRankFetchDiscardsPrediction()
+        {
+            var pool = Pool();
+            var calculator = new Calculator(pool)
+            {
+                Fetch = page => { pool.ScoresRequireRefresh = true; return Players(page); }
+            };
+            var prediction = new PPGainResult(1050, 50, 50, PPGainCalculationType.Weighted);
+            var result = await calculator.GetPlayerRankGain(prediction.PpTotal, pool, prediction);
+            Assert.IsTrue(calculator.Calls > 0);
+            Assert.IsFalse(result.HasGlobalRank);
+            Assert.IsFalse(result.HasCountryRank);
         }
 
         [TestMethod]

@@ -84,6 +84,8 @@ namespace PPPredictor.Core.DataType.MapPool
         public bool ScoreRefreshFailed { get; internal set; }
         [JsonIgnore]
         public bool ProfileRefreshFailed { get; internal set; }
+        internal bool HasRefreshFailure => ScoreRefreshFailed || ProfileRefreshFailed
+            || (ScoreSync.RetryAfterUtc != DateTime.MinValue && ScoreSync.PendingReason != FullScoreSyncReason.None);
         [JsonProperty]
         public bool ScoresRequireRefresh { get; internal set; }
         [JsonIgnore]

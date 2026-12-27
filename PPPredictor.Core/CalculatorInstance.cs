@@ -180,6 +180,12 @@ namespace PPPredictor.Core
             return calculator.CalculatePPatPercentage(_currentBeatMapInfo, mapPool, percentage, failed, paused);
         }
 
+        internal double? CalculateRawPPForPrediction(Leaderboard board, string poolId, PPPBeatMapInfo map, double percentage, bool failed, bool paused)
+        {
+            var (calculator, pool) = GetCalculatorAndMapPool(board, poolId);
+            return calculator.CalculateRawPPForPrediction(map, pool, percentage, failed, paused);
+        }
+
         public PPPBeatMapInfo ApplyModifiersToBeatmapInfo(Leaderboard leaderBoard, string mapPoolId, PPPBeatMapInfo beatMapInfo, DataType.BeatSaberEncapsulation.GameplayModifiers gameplayModifiers, bool levelFailed = false, bool levelPaused = false)
         {
             (PPCalculator calculator, PPPMapPool mapPool) = GetCalculatorAndMapPool(leaderBoard, mapPoolId);
@@ -360,9 +366,8 @@ namespace PPPredictor.Core
             var (calculator, mapPool) = GetCalculatorAndMapPool(leaderBoard, mapPoolId);
             lock (mapPool.DataLock)
             {
-                var owner = calculator.EnsureOwner(mapPool);
-                return mapPool.ScoreRefreshFailed || mapPool.ProfileRefreshFailed
-                    || (owner.RetryAfterUtc != DateTime.MinValue && owner.PendingReason != FullScoreSyncReason.None);
+                calculator.EnsureOwner(mapPool);
+                return mapPool.HasRefreshFailure;
             }
         }
 

@@ -252,33 +252,20 @@ namespace PPPredictor.Core.Calculator
 
         private PPGainResult GetAccSaberScorePPGain(string mapSearchString, double pp, PPPMapPool mapPool)
         {
-            if (mapPool.ScoresRequireRefresh) return new PPGainResult(mapPool.CurrentPlayer.Pp, 0, 0, _settings.PpGainCalculationType);
-            if(mapPool.MapPoolType != MapPoolType.Default)
-            {
-                if (!HasCustomPoolScoreDataForPPGain(mapPool))
-                {
-                    return new PPGainResult(mapPool.CurrentPlayer.Pp, 0, 0, _settings.PpGainCalculationType);
-                }
+            double total = mapPool.CurrentPlayer?.Pp ?? 0;
+            if (!HasScoreDataForPPGain(mapPool))
+                return PPGainResult.Unavailable(total);
+            if (mapPool.MapPoolType != MapPoolType.Default)
+                return GetPlayerScorePPGainInternal(mapPool.LsScores, mapSearchString, pp, total, mapPool);
 
-                return GetPlayerScorePPGainInternal(mapPool.LsScores, mapSearchString, pp, mapPool.CurrentPlayer.Pp, mapPool);
-            }
-            else
-            {
-                var rankedMapInfo = mapPool.LsLeaderboadInfo.FirstOrDefault(x => x.Searchstring == mapSearchString);
-                if (rankedMapInfo != null)
-                {
-                    string category = NormalizeCategoryToPoolId(rankedMapInfo.Category);
-                    if (!overallScoresLoaded || !categoryScores.TryGetValue(category, out var categoryPool))
-                    {
-                        return new PPGainResult(mapPool.CurrentPlayer.Pp, 0, 0, _settings.PpGainCalculationType);
-                    }
+            var rankedMapInfo = mapPool.LsLeaderboadInfo.FirstOrDefault(x => x.Searchstring == mapSearchString);
+            if (rankedMapInfo == null || !categoryScores.TryGetValue(NormalizeCategoryToPoolId(rankedMapInfo.Category), out var categoryPool))
+                return PPGainResult.Unavailable(total);
 
-                    PPGainResult ppGain = GetPlayerScorePPGainInternal(categoryPool.LsScores, mapSearchString, pp, categoryPool.CurrentPlayer.Pp, categoryPool);
-                    return new PPGainResult(mapPool.CurrentPlayer.Pp + ppGain.PpGainWeighted,
-                        ppGain.PpGainWeighted, ppGain.PpGainRaw, _settings.PpGainCalculationType);
-                }
-                return new PPGainResult(mapPool.CurrentPlayer.Pp, 0, 0, _settings.PpGainCalculationType);
-            }
+            var gain = GetPlayerScorePPGainInternal(categoryPool.LsScores, mapSearchString, pp, categoryPool.CurrentPlayer.Pp, categoryPool);
+            return gain.HasGain
+                ? new PPGainResult(total + gain.PpGainWeighted, gain.PpGainWeighted, gain.PpGainRaw, _settings.PpGainCalculationType, GetGainStatus(mapPool))
+                : PPGainResult.Unavailable(total);
         }
 
         internal override bool HasScoreDataForPPGain(PPPMapPool mapPool)

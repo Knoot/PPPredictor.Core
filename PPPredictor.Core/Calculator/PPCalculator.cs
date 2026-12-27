@@ -411,21 +411,30 @@ namespace PPPredictor.Core.Calculator
         {
             lock (mapPool.DataLock)
             {
-                if (mapPool.ScoresRequireRefresh) return new PPGainResult(mapPool.CurrentPlayer.Pp, 0, 0, _settings.PpGainCalculationType);
-                return GetPlayerScorePPGainInternal(mapPool.LsScores, mapSearchString, pp, mapPool.CurrentPlayer.Pp, mapPool);
+                double total = mapPool.CurrentPlayer?.Pp ?? 0;
+                return HasScoreDataForPPGain(mapPool)
+                    ? GetPlayerScorePPGainInternal(mapPool.LsScores, mapSearchString, pp, total, mapPool)
+                    : PPGainResult.Unavailable(total);
             }
         }
 
         internal virtual bool HasScoreDataForPPGain(PPPMapPool mapPool)
         {
-            return mapPool != null && !mapPool.ScoresRequireRefresh && (mapPool.HasScoreDataFetched || (mapPool.LsScores != null && mapPool.LsScores.Count > 0));
+            return mapPool != null && !mapPool.ScoresRequireRefresh && mapPool.ScoreSync.HasCompleteScores && mapPool.LsScores != null;
         }
+
+        protected static PPGainStatus GetGainStatus(PPPMapPool pool) =>
+            pool.HasRefreshFailure || pool.ScoreSync.ExpectedScores.Count > 0 ? PPGainStatus.Cached : PPGainStatus.Available;
 
         internal PPGainResult GetPlayerScorePPGainInternal(List<ShortScore> lsScores, string mapSearchString, double pp, double currentTotalPP, PPPMapPool mapPool)
         {
+            if (lsScores == null || string.IsNullOrEmpty(mapSearchString) || double.IsNaN(pp) || double.IsInfinity(pp) || pp < 0)
+                return PPGainResult.Unavailable(currentTotalPP);
+
+            var status = GetGainStatus(mapPool);
             try
             {
-                if (lsScores.Count > 0 && !string.IsNullOrEmpty(mapSearchString))
+                if (lsScores.Count > 0)
                 {
                     ShortScore oldScore = null;
                     int oldIndex = -1;
@@ -443,7 +452,7 @@ namespace PPPredictor.Core.Calculator
 
                         if (oldScore != null && pp <= oldScore.Pp)
                         {
-                            return new PPGainResult(currentTotalPP, 0, pp - previousPP, _settings.PpGainCalculationType);
+                            return new PPGainResult(currentTotalPP, 0, pp - previousPP, _settings.PpGainCalculationType, status);
                         }
 
                         int insertionIndex = lsScores.BinarySearch(
@@ -481,26 +490,20 @@ namespace PPPredictor.Core.Calculator
 
                         double ppGainWeighted = Math.Max(0, ppAfterPlay - ppBeforePlay);
                         double ppTotal = currentTotalPP + ppGainWeighted;
-                        return new PPGainResult(ppTotal, ppGainWeighted, pp - previousPP, _settings.PpGainCalculationType);
+                        return new PPGainResult(ppTotal, ppGainWeighted, pp - previousPP, _settings.PpGainCalculationType, status);
                     }
-                    return new PPGainResult(currentTotalPP, pp, oldScore != null ? -oldScore.Pp : 0, _settings.PpGainCalculationType);
+                    return new PPGainResult(currentTotalPP, 0, oldScore != null ? -oldScore.Pp : 0, _settings.PpGainCalculationType, status);
                 }
                 else if (currentTotalPP == 0 && mapPool.HasScoreDataFetched) //If you have not set a score yet, total is = the new pp play
                 {
-                    return new PPGainResult(pp, pp, pp, _settings.PpGainCalculationType);
-                }
-                else
-                {
-                    return new PPGainResult(currentTotalPP, 0, 0, _settings.PpGainCalculationType);
+                    return new PPGainResult(pp, pp, pp, _settings.PpGainCalculationType, status);
                 }
             }
             catch (Exception ex)
             {
                 Logging.ErrorPrint($"PPPredictor {_leaderboardInfo?.LeaderboardName} GetPlayerScorePPGain Error: {ex.Message}");
             }
-            return currentTotalPP == 0 && mapPool.HasScoreDataFetched
-                ? new PPGainResult(pp, pp, pp, _settings.PpGainCalculationType)
-                : new PPGainResult(currentTotalPP, 0, 0, _settings.PpGainCalculationType);
+            return PPGainResult.Unavailable(currentTotalPP);
         }
 
         internal async Task<RankGainResult> GetPlayerRankGain(double pp, PPPMapPool mapPool, PPGainResult prediction = null, ScoreSyncState requiredOwner = null)
@@ -521,6 +524,8 @@ namespace PPPredictor.Core.Calculator
                     if (player.IsErrorUser) return new RankGainResult();
                     if (prediction != null)
                     {
+                        if (!prediction.HasGain || mapPool.ScoresRequireRefresh)
+                            return new RankGainResult();
                         if (prediction.PpGainWeighted <= 0)
                             return new RankGainResult(player.Rank, player.CountryRank, player);
                         // Do not compare a prediction based on an older profile with fresh rankings.
@@ -588,7 +593,8 @@ namespace PPPredictor.Core.Calculator
                 NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
                 lock (mapPool.DataLock)
                 {
-                    if (!ReferenceEquals(player, mapPool.CurrentPlayer) || !IsCurrentOwner(mapPool, owner)) return new RankGainResult();
+                    if (!ReferenceEquals(player, mapPool.CurrentPlayer) || !IsCurrentOwner(mapPool, owner)
+                        || (prediction != null && mapPool.ScoresRequireRefresh)) return new RankGainResult();
                     if (pageFetchCount > 0)
                     {
                         mapPool.LsPlayerRankings = rankings;
@@ -647,6 +653,17 @@ namespace PPPredictor.Core.Calculator
         internal double CalculatePPatPercentage(PPPBeatMapInfo _currentBeatMapInfo, PPPMapPool mapPool, double percentage, bool failed, bool paused)
         {
             return mapPool.Curve.CalculatePPatPercentage(_currentBeatMapInfo, percentage, failed, paused, mapPool.LeaderboardContext);
+        }
+
+        internal double? CalculateRawPPForPrediction(PPPBeatMapInfo map, PPPMapPool pool, double percentage, bool failed, bool paused)
+        {
+            var curve = pool.Curve;
+            if (curve.IsDummy || map?.BaseStarRating?.IsRanked() != true || (map.OldDotsEnabled && !_leaderboardInfo.HasOldDotRanking)
+                || map.CalculationBlockReason != PPCalculationBlockReason.None)
+                return null;
+
+            double pp = curve.CalculatePPatPercentage(map, percentage, failed, paused, pool.LeaderboardContext);
+            return pp >= 0 && !double.IsInfinity(pp) ? pp : (double?)null;
         }
 
         internal double CalculateMaxPP(PPPBeatMapInfo _currentBeatMapInfo, PPPMapPool mapPool)

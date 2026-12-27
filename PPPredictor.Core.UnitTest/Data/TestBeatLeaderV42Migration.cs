@@ -121,6 +121,7 @@ namespace UnitTests.Data
         {
             var pool = Pool();
             pool.BeatLeaderFormulaRevision = 42;
+            pool.ScoreSync.HasCompleteScores = true;
             var calculator = new PPCalculatorBeatLeader<MockBeatLeader>(new() { [pool.Id] = pool }, Settings());
             try
             {
