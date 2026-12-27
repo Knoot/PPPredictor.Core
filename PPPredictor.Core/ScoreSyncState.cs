@@ -15,6 +15,7 @@ namespace PPPredictor.Core
         public DateTime RetryAfterUtc { get; set; }
         public bool HasCompleteScores { get; set; }
         public string OwnerId { get; set; }
+        public string PlatformOwnerId { get; set; }
         public FullScoreSyncReason PendingReason { get; set; }
 
         internal long ScoreRevision, ProfileRevision, ObservedScoreRevision, ObservedProfileRevision;
@@ -26,19 +27,17 @@ namespace PPPredictor.Core
         [JsonProperty]
         internal readonly Dictionary<string, PPPScoreSetData> ExpectedScores = new Dictionary<string, PPPScoreSetData>(StringComparer.OrdinalIgnoreCase);
 
-        internal void AssignOwner(string ownerId)
+        internal ScoreSyncState ForOwner(string platformId, string ownerId)
         {
-            if (OwnerId == ownerId) return;
-            if (!string.IsNullOrEmpty(OwnerId))
+            if (PlatformOwnerId == platformId && OwnerId == ownerId) return this;
+            bool resolvedForSameAccount = PlatformOwnerId == platformId && OwnerId == null;
+            return new ScoreSyncState
             {
-                ExpectedScores.Clear();
-                RetryAfterUtc = DateTime.MinValue;
-                Request(FullScoreSyncReason.MissingCache);
-            }
-            OwnerId = ownerId;
-            HasCompleteScores = false;
-            LastFullSyncUtc = DateTime.MinValue;
-            ResetMismatch();
+                PlatformOwnerId = platformId,
+                OwnerId = ownerId,
+                PendingReason = resolvedForSameAccount ? PendingReason : FullScoreSyncReason.None,
+                RetryAfterUtc = resolvedForSameAccount ? RetryAfterUtc : DateTime.MinValue
+            };
         }
 
         internal void Request(FullScoreSyncReason reason)

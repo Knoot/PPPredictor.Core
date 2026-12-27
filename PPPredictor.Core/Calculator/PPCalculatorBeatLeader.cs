@@ -28,7 +28,7 @@ namespace PPPredictor.Core.Calculator
         private const string AccRating = "AccRating";
         private const string PassRating = "PassRating";
         private const string TechRating = "TechRating";
-        private string _userName = string.Empty;
+        private Tuple<long, string> eventUser;
 
         public PPCalculatorBeatLeader(Dictionary<string, PPPMapPool> dctMapPool, Settings settings) : this(dctMapPool, settings, new BLAPI())
         {
@@ -76,11 +76,12 @@ namespace PPPredictor.Core.Calculator
                 }
                 else if (mapPool != null && mapPool.MapPoolType == MapPoolType.Custom)
                 {
-                    if (string.IsNullOrEmpty(_userName)) {
+                    var user = eventUser;
+                    if (user?.Item1 != userId) {
                         BeatLeaderPlayer player = await beatleaderapi.GetPlayer(userId, GetLeaderboardContextId(mapPool.LeaderboardContext));
-                        _userName = player.name;
+                        eventUser = user = Tuple.Create(userId, player.name);
                     }
-                    BeatLeaderPlayerList playerList = await beatleaderapi.GetPlayerForEvent(mapPool.Id , _userName);
+                    BeatLeaderPlayerList playerList = await beatleaderapi.GetPlayerForEvent(mapPool.Id, user.Item2);
                     if(playerList != null && playerList.data?.FirstOrDefault(x => x.id == userId) is BeatLeaderPlayer eventPlayer)
                     {
                         return new PPPPlayer(eventPlayer);

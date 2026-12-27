@@ -140,22 +140,24 @@ namespace UnitTests.Data
         [TestMethod]
         public void OwnerChangeDropsOtherUsersExpectationsAndInvalidatesCompleteness()
         {
-            var state = new ScoreSyncState { OwnerId = "old", HasCompleteScores = true, LastFullSyncUtc = Now, RetryAfterUtc = Now.AddMinutes(15) };
+            var state = new ScoreSyncState { OwnerId = "old", PlatformOwnerId = "old-platform",
+                HasCompleteScores = true, LastFullSyncUtc = Now, RetryAfterUtc = Now.AddMinutes(15), PendingReason = FullScoreSyncReason.Manual };
             state.ExpectedScores["MAP"] = new PPPScoreSetData { hash = "MAP", pp = 250 };
-            state.AssignOwner("new");
+            state = state.ForOwner("new-platform", "new");
             Assert.AreEqual("new", state.OwnerId);
+            Assert.AreEqual("new-platform", state.PlatformOwnerId);
             Assert.AreEqual(0, state.ExpectedScores.Count);
             Assert.IsFalse(state.HasCompleteScores);
             Assert.AreEqual(DateTime.MinValue, state.LastFullSyncUtc);
             Assert.AreEqual(DateTime.MinValue, state.RetryAfterUtc);
-            Assert.AreEqual(FullScoreSyncReason.MissingCache, state.PendingReason);
+            Assert.AreEqual(FullScoreSyncReason.None, state.PendingReason);
         }
 
         [TestMethod]
         public void AssigningFirstOwnerDoesNotBypassAnExistingFailureCooldown()
         {
-            var state = new ScoreSyncState { RetryAfterUtc = Now.AddMinutes(15), PendingReason = FullScoreSyncReason.Manual };
-            state.AssignOwner("123");
+            var state = new ScoreSyncState { PlatformOwnerId = "platform", RetryAfterUtc = Now.AddMinutes(15), PendingReason = FullScoreSyncReason.Manual };
+            state = state.ForOwner("platform", "123");
             Assert.IsFalse(state.CanRun(Now));
             Assert.IsTrue(state.CanRun(Now.AddMinutes(15)));
         }

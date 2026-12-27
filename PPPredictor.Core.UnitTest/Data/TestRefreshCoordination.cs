@@ -194,6 +194,8 @@ namespace UnitTests.Data
         public async Task SaveDataDoesNotExposeLiveScoreLists()
         {
             var pool = new PPPMapPool();
+            pool.ScoreSync.OwnerId = "123";
+            pool.ScoreSync.PlatformOwnerId = "123";
             pool.LsScores.Add(new ShortScore("OLD_SOLOSTANDARD_9", 200));
             var instance = await CalculatorInstance.CreateAsyncMock<MockScoreSaberApi, MockBeatLeader, MockHitBloq, MockAccSaber>(Settings(),
                 new Dictionary<string, PPPredictor.Core.DataType.LeaderBoard.LeaderboardData>

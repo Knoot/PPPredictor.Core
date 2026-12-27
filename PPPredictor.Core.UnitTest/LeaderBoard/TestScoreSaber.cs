@@ -141,6 +141,8 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
             };
             dctMapPool["-1"].LsScores = dctMapPool["-1"].LsScores; //Trigger sorting like when loading from file or adding score
             dctMapPool["-1"].CurrentPlayer.Pp = 7643.94898356585;
+            dctMapPool["-1"].ScoreSync.OwnerId = "123";
+            dctMapPool["-1"].ScoreSync.PlatformOwnerId = "123";
 
             Dictionary<string, DataType.LeaderBoard.LeaderboardData> dct = new Dictionary<string, DataType.LeaderBoard.LeaderboardData>();
             dct.Add(Enums.Leaderboard.ScoreSaber.ToString(), new DataType.LeaderBoard.LeaderboardData() { DctMapPool = dctMapPool });
@@ -280,6 +282,8 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
             dctMapPool["-1"].CurrentPlayer = player;
             dctMapPool["-1"].SessionPlayer = player;
             dctMapPool["-1"].DtUtcLastRefresh = DateTime.Now;
+            dctMapPool["-1"].ScoreSync.OwnerId = "123";
+            dctMapPool["-1"].ScoreSync.PlatformOwnerId = "123";
 
             Dictionary<string, DataType.LeaderBoard.LeaderboardData> dct = new Dictionary<string, DataType.LeaderBoard.LeaderboardData>();
             dct.Add(Enums.Leaderboard.ScoreSaber.ToString(), new DataType.LeaderBoard.LeaderboardData() { DctMapPool = dctMapPool });
@@ -324,6 +328,8 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
             dctMapPool["-1"].CurrentPlayer = player;
             dctMapPool["-1"].SessionPlayer = player;
             dctMapPool["-1"].DtUtcLastRefresh = DateTime.Now;
+            dctMapPool["-1"].ScoreSync.OwnerId = "123";
+            dctMapPool["-1"].ScoreSync.PlatformOwnerId = "123";
 
             Dictionary<string, DataType.LeaderBoard.LeaderboardData> dct = new Dictionary<string, DataType.LeaderBoard.LeaderboardData>();
             dct.Add(Enums.Leaderboard.ScoreSaber.ToString(), new DataType.LeaderBoard.LeaderboardData() { DctMapPool = dctMapPool });

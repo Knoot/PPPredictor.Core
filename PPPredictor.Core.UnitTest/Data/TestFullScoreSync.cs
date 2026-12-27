@@ -66,6 +66,7 @@ namespace UnitTests.Data
             pool.LsScores.AddRange(new[] { new ShortScore("OLD_SOLOSTANDARD_9", 200), new ShortScore("DELETED_SOLOSTANDARD_9", 300) });
             pool.ScoreSync.HasCompleteScores = true;
             pool.ScoreSync.OwnerId = "123";
+            pool.ScoreSync.PlatformOwnerId = "123";
             pool.ScoreSync.LastFullSyncUtc = DateTime.UtcNow.AddDays(-8);
             return pool;
         }

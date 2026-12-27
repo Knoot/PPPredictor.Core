@@ -182,6 +182,16 @@ namespace PPPredictor.Core.Calculator
             }
         }
 
+        protected override void OnOwnerChanged(PPPMapPool pool)
+        {
+            if (pool.Id == "overall")
+            {
+                categoryScores.Clear();
+                overallScoresLoaded = false;
+                pendingOverallScores = null;
+            }
+        }
+
         internal override async Task InternalUpdateMapPoolDetails(PPPMapPool mapPool)
         {
             if (!IsPlayerFound(mapPool)) return;

@@ -5,6 +5,7 @@ using PPPredictor.Core.DataType.Score;
 using PPPredictor.Core.Interface;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using static PPPredictor.Core.DataType.Enums;
@@ -15,6 +16,8 @@ namespace PPPredictor.Core.Calculator
     class PPCalculatorHitBloq<HBAPI> : PPCalculator where HBAPI : IHitBloqAPI, new ()
     {
         private readonly HBAPI hitbloqapi;
+        private readonly TimedAsyncCache<string> userIds = new TimedAsyncCache<string>(TimeSpan.FromHours(1));
+        private volatile Tuple<string, string> resolvedUser;
         internal override void Dispose()
         {
             if (hitbloqapi is IDisposable disposable) disposable.Dispose();
@@ -167,22 +170,39 @@ namespace PPPredictor.Core.Calculator
             }
         }
 
-        public async Task<string> UpdateUserId()
+        internal override string GetUserId()
         {
-            try
+            var user = resolvedUser;
+            return user?.Item1 == PlatformAccountId ? user.Item2 : null;
+        }
+
+        internal override void AssignSettings(Settings settings)
+        {
+            string previousPlatform = PlatformAccountId;
+            base.AssignSettings(settings);
+            if (previousPlatform == PlatformAccountId) return;
+            resolvedUser = null;
+            userIds.Clear();
+        }
+
+        internal override async Task ResolveUserIdAsync()
+        {
+            string platformId = PlatformAccountId;
+            if (string.IsNullOrWhiteSpace(platformId)) return;
+            var result = await userIds.Get(platformId, async () =>
             {
-                string platformUserId = _settings.UserId;
-                HitBloqUserId userId = await hitbloqapi.GetHitBloqUserIdByUserId(platformUserId);
-                if (userId != null)
-                {
-                    return userId.id.ToString();
-                }
-            }
-            catch (Exception ex)
-            {
-                Logging.ErrorPrint($"PPCalculatorHitBloq UpdateUserId Error: {ex.Message}");
-            }
-            return null;
+                var user = await hitbloqapi.GetHitBloqUserIdByUserId(platformId);
+                return user?.id > 0 ? user.id.ToString(CultureInfo.InvariantCulture) : null;
+            });
+            NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
+            if (platformId != PlatformAccountId) return;
+
+            // An unsuccessful lookup cannot authorize use of the previous HitBloq account.
+            string userId = result.Error == null ? result.Value : null;
+            var previous = resolvedUser;
+            if (previous?.Item1 == platformId && previous.Item2 == userId) return;
+            resolvedUser = Tuple.Create(platformId, userId);
+            SynchronizeOwners();
         }
 
         public override async Task UpdateAvailableMapPools()
@@ -190,7 +210,6 @@ namespace PPPredictor.Core.Calculator
             var defaultMapPool = new PPPMapPool(MapPoolType.Default, $"☞ Select a map pool ☜", 0, 0, new CustomPPPCurve(new List<(double, double)>(), CurveType.Linear, 0));
             if (!_dctMapPool.ContainsKey(defaultMapPool.Id))  _dctMapPool.Add(defaultMapPool.Id, defaultMapPool);
             List<HitBloqMapPool> hbMapPool = await hitbloqapi.GetHitBloqMapPools();
-            string customUserId = await UpdateUserId();
             //check if this map pool is already in list
             foreach (HitBloqMapPool newMapPool in hbMapPool)
             {
@@ -204,10 +223,10 @@ namespace PPPredictor.Core.Calculator
                 else
                 {
                     PPPMapPool insertMapPool = new PPPMapPool(newMapPool.id, newMapPool.id, MapPoolType.Custom, newMapPool.title, 0, 0, CustomPPPCurve.CreateDummyPPPCurve(), newMapPool.image, newMapPool.popularity, newMapPool.download_url);
-                    insertMapPool.CustomLeaderboardUserId = customUserId;
                     if (!_dctMapPool.ContainsKey(insertMapPool.Id)) _dctMapPool.Add(insertMapPool.Id, insertMapPool);
                 }
             }
+            await ResolveUserIdAsync();
             SendMapPoolRefreshed();
         }
 

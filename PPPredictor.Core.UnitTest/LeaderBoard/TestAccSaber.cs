@@ -127,6 +127,7 @@ namespace UnitTests.LeaderBoard
             var tech = Pool("tech");
             tech.ScoreSync.HasCompleteScores = true;
             tech.ScoreSync.OwnerId = "123";
+            tech.ScoreSync.PlatformOwnerId = "123";
             tech.ScoreSync.LastFullSyncUtc = DateTime.UtcNow;
             var data = new Dictionary<string, LeaderboardData>
             {

@@ -16,14 +16,15 @@ namespace PPPredictor.Core.Calculator
         private const double SCORETHRESHOLD = 0.0000000001;
         private readonly SemaphoreSlim semaphore = new SemaphoreSlim(1, 1);
         internal PPPLeaderboardInfo _leaderboardInfo;
-        protected Settings _settings;
+        protected volatile Settings _settings;
         internal Dictionary<string, PPPMapPool> _dctMapPool = new Dictionary<string, PPPMapPool>();
 
         public SemaphoreSlim Semaphore => semaphore;
         internal virtual void Dispose() { semaphore.Dispose(); }
         internal Func<DateTime> RankCacheUtcNow { get; set; } = () => DateTime.UtcNow;
 
-        public Settings Settings { set => _settings = value; }
+        internal virtual void AssignSettings(Settings settings) => _settings = settings;
+        protected string PlatformAccountId => _settings.PlatformAccountId;
 
         public event EventHandler OnMapPoolRefreshed;
 
@@ -82,12 +83,64 @@ namespace PPPredictor.Core.Calculator
             }
         }
 
-        internal async Task<(PPPPlayer, PPPPlayer)> UpdatePlayer(PPPMapPool mapPool, bool doResetSession)
+        internal void SynchronizeOwners()
         {
+            foreach (var pool in _dctMapPool.Values)
+                lock (pool.DataLock) EnsureOwner(pool);
+        }
+
+        internal ScoreSyncState EnsureOwner(PPPMapPool pool)
+        {
+            var previous = pool.ScoreSync;
+            if (_leaderboardInfo.Leaderboard == Leaderboard.NoLeaderboard) return previous;
+            string platformId = PlatformAccountId;
+            string userId = GetUserId();
+            if (_leaderboardInfo.Leaderboard == Leaderboard.HitBloq)
+                pool.CustomLeaderboardUserId = userId ?? string.Empty;
+
+            // Older saves can contain a session from before the stored provider ID was assigned.
+            var owner = previous.ForOwner(platformId, userId);
+            if (ReferenceEquals(previous, owner)) return owner;
+            pool.ScoreSync = owner;
+            if (pool.LsScores == null || pool.LsScores.Count != 0) pool.LsScores = new List<ShortScore>();
+            pool.DctScorePositionLookup.Clear();
+            pool.DtLastScoreSet = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            pool.HasScoreDataFetched = false;
+            pool.ScoresRequireRefresh = true;
+            pool.ScoreRefreshFailed = false;
+            pool.ProfileRefreshFailed = false;
+            pool.CurrentPlayer = new PPPPlayer(true);
+            pool.SessionPlayer = null;
+            pool.LsPlayerRankings.Clear();
+            pool.PlayerRankingsFetchedAtUtc = DateTime.MinValue;
+            pool.PlayerRankingsRetryAfterUtc = DateTime.MinValue;
+            pool.IsPlayerFound = true;
+            OnOwnerChanged(pool);
+            return owner;
+        }
+
+        protected virtual void OnOwnerChanged(PPPMapPool pool) { }
+        internal virtual Task ResolveUserIdAsync() => Task.CompletedTask;
+
+        internal bool IsCurrentOwner(PPPMapPool pool, ScoreSyncState expected) =>
+            ReferenceEquals(pool.ScoreSync, expected) && (expected.PlatformOwnerId == null
+                || (expected.PlatformOwnerId == PlatformAccountId && expected.OwnerId == GetUserId()));
+
+        internal async Task<(PPPPlayer, PPPPlayer)> UpdatePlayer(PPPMapPool mapPool, bool doResetSession, ScoreSyncState requiredOwner = null)
+        {
+            ScoreSyncState owner;
+            string userId;
+            lock (mapPool.DataLock)
+            {
+                owner = mapPool.ScoreSync;
+                if ((requiredOwner != null && !ReferenceEquals(owner, requiredOwner)) || !IsCurrentOwner(mapPool, owner))
+                    return (null, new PPPPlayer(true));
+                userId = owner.PlatformOwnerId == null ? GetUserId() : owner.OwnerId;
+            }
             PPPPlayer player;
             try
             {
-                player = await GetProfile(mapPool);
+                player = await GetProfile(mapPool, userId);
                 NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
                 if (player == null || player.IsErrorUser || double.IsNaN(player.Pp) || double.IsInfinity(player.Pp) || player.Pp < 0)
                     throw new InvalidOperationException("Profile fetch did not return a valid player.");
@@ -97,19 +150,26 @@ namespace PPPredictor.Core.Calculator
             {
                 lock (mapPool.DataLock)
                 {
+                    if (!IsCurrentOwner(mapPool, owner)) return (null, new PPPPlayer(true));
                     mapPool.ProfileRefreshFailed = true;
-                    mapPool.ScoreSync.ResetMismatch();
+                    owner.ResetMismatch();
                     Logging.ErrorPrint($"{_leaderboardInfo.LeaderboardName} profile refresh failed; keeping cached profile and session: {ex.Message}");
                     return (mapPool.SessionPlayer, mapPool.CurrentPlayer);
                 }
             }
-            return CommitPlayer(mapPool, player, doResetSession);
+            lock (mapPool.DataLock)
+            {
+                if (!IsCurrentOwner(mapPool, owner)) return (null, new PPPPlayer(true));
+                return CommitPlayer(mapPool, player, doResetSession);
+            }
         }
 
         internal (PPPPlayer, PPPPlayer) CommitPlayer(PPPMapPool mapPool, PPPPlayer player, bool doResetSession)
         {
             lock (mapPool.DataLock)
             {
+                var settings = _settings;
+                if (!IsCurrentOwner(mapPool, mapPool.ScoreSync)) return (null, new PPPPlayer(true));
                 mapPool.ProfileRefreshFailed = false;
                 mapPool.ScoreSync.ProfileRevision++;
                 if (mapPool.CurrentPlayer.Pp != player.Pp || mapPool.CurrentPlayer.Rank != player.Rank
@@ -126,26 +186,30 @@ namespace PPPredictor.Core.Calculator
                         Logging.InfoPrint("BeatLeader PPv4.2: session baseline rebased to the refreshed profile after full score synchronization.");
                     }
                 }
-                else if (doResetSession || mapPool.SessionPlayer == null || NeedsResetSession())
+                else if (doResetSession || NeedsResetSession(settings))
                 {
-                    _settings.LastSessionReset = DateTime.Now;
+                    settings.LastSessionReset = DateTime.Now;
+                    mapPool.SessionPlayer = player;
+                }
+                else if (mapPool.SessionPlayer == null)
+                {
                     mapPool.SessionPlayer = player;
                 }
                 return (mapPool.SessionPlayer, mapPool.CurrentPlayer);
             }
         }
 
-        private bool NeedsResetSession()
+        private static bool NeedsResetSession(Settings settings)
         {
             return
-                _settings.ResetSessionHours > 0
-                && ((DateTime.Now - _settings.LastSessionReset).TotalHours > _settings.ResetSessionHours
-                || (DateTime.Now - _settings.LastSessionReset).TotalMinutes < 1); //Parallel reset of multiple scoreboards
+                settings.ResetSessionHours > 0
+                && ((DateTime.Now - settings.LastSessionReset).TotalHours > settings.ResetSessionHours
+                || (DateTime.Now - settings.LastSessionReset).TotalMinutes < 1); //Parallel reset of multiple scoreboards
         }
 
-        internal async Task<PPPPlayer> GetProfile(PPPMapPool mapPool)
+        internal async Task<PPPPlayer> GetProfile(PPPMapPool mapPool, string userId)
         {
-            if (long.TryParse(GetUserId(mapPool), out long longUserId))
+            if (long.TryParse(userId, out long longUserId))
             {
                 var player = await GetPlayerInfo(longUserId, mapPool);
                 return player;
@@ -153,30 +217,25 @@ namespace PPPredictor.Core.Calculator
             return new PPPPlayer(true);
         }
 
-        internal string GetUserId(PPPMapPool mapPool)
-        {
-            if (!string.IsNullOrEmpty(mapPool.CustomLeaderboardUserId))
-            {
-                return mapPool.CustomLeaderboardUserId;
-            }
-            else
-            {
-                return _settings.UserId;
-            }
-        }
+        internal virtual string GetUserId() => _settings.UserId;
 
         internal async Task<bool> GetPlayerScores(PPPMapPool mapPool, int pageSize, int largePageSize, bool fetchOnePage = false, Action<int, int> progressChanged = null, PPPScoreSetData expectedScore = null, bool forceFullRefresh = false, bool allowFullRefresh = true,
-            bool requireAllExpected = false, Action onCommitted = null)
+            bool requireAllExpected = false, Action onCommitted = null, ScoreSyncState requiredOwner = null)
         {
+            ScoreSyncState owner = null;
             try
             {
-                string userId = GetUserId(mapPool);
+                string userId;
                 Dictionary<string, ShortScore> cached;
                 Dictionary<string, PPPScoreSetData> expected;
                 DateTimeOffset lastScoreSet;
                 bool hadCache;
                 lock (mapPool.DataLock)
                 {
+                    owner = mapPool.ScoreSync;
+                    if ((requiredOwner != null && !ReferenceEquals(owner, requiredOwner)) || !IsCurrentOwner(mapPool, owner)) return false;
+                    userId = owner.PlatformOwnerId == null ? GetUserId() : owner.OwnerId;
+                    if (string.IsNullOrWhiteSpace(userId)) return false;
                     mapPool.ScoreSync.LastFetchUnconfirmed = false;
                     hadCache = mapPool.HasScoreDataFetched;
                     forceFullRefresh |= mapPool.ScoresRequireRefresh || !hadCache;
@@ -243,6 +302,7 @@ namespace PPPredictor.Core.Calculator
                 lock (mapPool.DataLock)
                 {
                     NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
+                    if (!IsCurrentOwner(mapPool, owner)) return false;
                     List<string> expiredKeys = null;
                     if (requireAllExpected)
                     {
@@ -306,7 +366,12 @@ namespace PPPredictor.Core.Calculator
             catch (OperationCanceledException) when (NetworkUtil.RequestCancellation.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                lock (mapPool.DataLock) { mapPool.ScoreRefreshFailed = true; mapPool.ScoreSync.ResetMismatch(); }
+                lock (mapPool.DataLock)
+                    if (owner != null && IsCurrentOwner(mapPool, owner))
+                    {
+                        mapPool.ScoreRefreshFailed = true;
+                        owner.ResetMismatch();
+                    }
                 Logging.ErrorPrint($"PPPredictor getPlayerScores Error; keeping cached scores: {ex.Message}");
                 return false;
             }
@@ -438,9 +503,10 @@ namespace PPPredictor.Core.Calculator
                 : new PPGainResult(currentTotalPP, 0, 0, _settings.PpGainCalculationType);
         }
 
-        internal async Task<RankGainResult> GetPlayerRankGain(double pp, PPPMapPool mapPool, PPGainResult prediction = null)
+        internal async Task<RankGainResult> GetPlayerRankGain(double pp, PPPMapPool mapPool, PPGainResult prediction = null, ScoreSyncState requiredOwner = null)
         {
             DateTime now = RankCacheUtcNow();
+            ScoreSyncState owner = null;
             try
             {
                 PPPPlayer player;
@@ -448,7 +514,11 @@ namespace PPPredictor.Core.Calculator
                 DateTime fetchedAt;
                 lock (mapPool.DataLock)
                 {
+                    owner = mapPool.ScoreSync;
+                    if ((requiredOwner != null && !ReferenceEquals(owner, requiredOwner)) || !IsCurrentOwner(mapPool, owner))
+                        return new RankGainResult();
                     player = mapPool.CurrentPlayer;
+                    if (player.IsErrorUser) return new RankGainResult();
                     if (prediction != null)
                     {
                         if (prediction.PpGainWeighted <= 0)
@@ -518,7 +588,7 @@ namespace PPPredictor.Core.Calculator
                 NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
                 lock (mapPool.DataLock)
                 {
-                    if (!ReferenceEquals(player, mapPool.CurrentPlayer)) return new RankGainResult();
+                    if (!ReferenceEquals(player, mapPool.CurrentPlayer) || !IsCurrentOwner(mapPool, owner)) return new RankGainResult();
                     if (pageFetchCount > 0)
                     {
                         mapPool.LsPlayerRankings = rankings;
@@ -538,7 +608,8 @@ namespace PPPredictor.Core.Calculator
             catch (OperationCanceledException) when (NetworkUtil.RequestCancellation.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                lock (mapPool.DataLock) mapPool.PlayerRankingsRetryAfterUtc = now.AddSeconds(15);
+                lock (mapPool.DataLock)
+                    if (owner != null && IsCurrentOwner(mapPool, owner)) mapPool.PlayerRankingsRetryAfterUtc = now.AddSeconds(15);
                 Logging.ErrorPrint($"PPPredictor GetPlayerRankGain Error: {ex.Message}");
                 return new RankGainResult();
             }
@@ -560,7 +631,7 @@ namespace PPPredictor.Core.Calculator
 
         internal double? GetPersonalBest(string mapSearchString, PPPMapPool mapPool)
         {
-            ShortScore score = mapPool.LsScores.Find(x => x.Searchstring == mapSearchString);
+            ShortScore score = mapPool.LsScores?.Find(x => x.Searchstring == mapSearchString);
             if (score != null)
             {
                 return score.Pp;

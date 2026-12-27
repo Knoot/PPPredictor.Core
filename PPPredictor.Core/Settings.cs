@@ -45,6 +45,7 @@ namespace PPPredictor.Core
         internal PPGainCalculationType PpGainCalculationType { get => ppGainCalculationType; set => ppGainCalculationType = value; }
         internal MapPoolSorting HitbloqMapPoolSorting { get => hitbloqMapPoolSorting; set => hitbloqMapPoolSorting = value; }
         internal string PlatformUserId { get => platformUserId; set => platformUserId = value; }
+        internal string PlatformAccountId => string.IsNullOrWhiteSpace(platformUserId) ? userId ?? string.Empty : platformUserId;
         internal int RefetchMapInfoAfterDays { get => refetchMapInfoAfterDays; set => refetchMapInfoAfterDays = value; }
         internal TimeSpan MapInfoCacheDuration { get; set; } = TimeSpan.FromMinutes(5);
         internal TimeSpan PlayerRankingCacheDuration { get; set; } = TimeSpan.FromMinutes(5);

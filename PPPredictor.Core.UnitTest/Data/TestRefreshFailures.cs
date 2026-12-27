@@ -206,16 +206,20 @@ namespace UnitTests.Data
         internal sealed class EmptyHitBloqRecent : MockHitBloq, IHitBloqAPI
         {
             Task<List<HitBloqScores>> IHitBloqAPI.GetRecentScores(string userId, string poolId, int page) => Task.FromResult(new List<HitBloqScores>());
+            Task<HitBloqUserId> IHitBloqAPI.GetHitBloqUserIdByUserId(string id) => Task.FromResult(new HitBloqUserId { id = 101 });
         }
 
         [TestMethod]
         public async Task EmptyHitBloqRecentPageKeepsExistingHistory()
         {
             var pool = new PPPMapPool { Id = "pool" };
+            pool.ScoreSync.OwnerId = "101";
+            pool.ScoreSync.PlatformOwnerId = "123";
             pool.LsScores.Add(new ShortScore("OLD_SOLOSTANDARD_9", 200));
             var calculator = new PPCalculatorHitBloq<EmptyHitBloqRecent>(new() { [pool.Id] = pool }, Settings());
             try
             {
+                await calculator.ResolveUserIdAsync();
                 Assert.IsTrue(await calculator.GetPlayerScores(pool, 10, 10));
                 Assert.AreEqual(200d, pool.LsScores.Single().Pp);
                 Assert.IsFalse(pool.ScoreSync.LastFetchWasComplete);
