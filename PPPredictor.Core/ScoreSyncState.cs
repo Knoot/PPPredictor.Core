@@ -21,11 +21,16 @@ namespace PPPredictor.Core
         internal long ScoreRevision, ProfileRevision, ObservedScoreRevision, ObservedProfileRevision;
         internal bool LastFetchWasComplete;
         internal bool LastFetchUnconfirmed;
+        internal bool LastV3SnapshotMismatch;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         internal bool V3CacheInvalidated;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         internal DateTime V3LastTopCheckUtc;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        private int V3SnapshotRetryCount;
 
         internal bool V3TopDue(DateTime now) => now - V3LastTopCheckUtc >= TimeSpan.FromHours(1);
+        internal DateTime? V3SnapshotRetryAtUtc => V3SnapshotRetryCount > 0 ? RetryAfterUtc : (DateTime?)null;
         internal DateTime? FirstMismatchUtc;
         internal int MismatchDirection;
         internal DateTime SuppressMismatchUntilUtc;
@@ -107,10 +112,24 @@ namespace PPPredictor.Core
             LastFullSyncUtc = now;
             RetryAfterUtc = DateTime.MinValue;
             PendingReason = FullScoreSyncReason.None;
+            V3SnapshotRetryCount = 0;
             ResetMismatch();
         }
 
-        internal void Fail(DateTime now) { RetryAfterUtc = now.AddMinutes(15); ResetMismatch(); }
+        internal void Fail(DateTime now, bool v3SnapshotMismatch = false)
+        {
+            if (v3SnapshotMismatch && V3SnapshotRetryCount < 2)
+            {
+                V3SnapshotRetryCount++;
+                RetryAfterUtc = now.AddSeconds(V3SnapshotRetryCount == 1 ? 10 : 30);
+            }
+            else
+            {
+                V3SnapshotRetryCount = 0;
+                RetryAfterUtc = now.AddMinutes(15);
+            }
+            ResetMismatch();
+        }
         private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
     }
 }

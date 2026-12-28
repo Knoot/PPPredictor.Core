@@ -37,15 +37,19 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
 
         private sealed class Api : MockScoreSaberApi, IScoreSaberV3Api
         {
+            internal static Action<Api>? Created;
             internal int CurveRequests;
             internal int TopRequests;
             internal int RecentRequests;
             internal long Id = 19;
             internal double Raw = 200;
+            internal double? ProfileTotal;
             internal int ExtraRows;
             internal int RealmId = 2;
             internal bool WrongMax;
             internal Action? OnCurve;
+
+            public Api() => Created?.Invoke(this);
 
             public Task<T> GetV3<T>(string path, bool allowNotFound = false) where T : new()
             {
@@ -54,7 +58,7 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
                     value = new Realm { Id = 2, Name = "PPv3", StartDate = Epoch.AddDays(-1),
                         DecayFactor = .965, HasPP = true, IsAcceptingScores = true };
                 else if (path == "players/123/basic?realmId=2")
-                    value = new Player { Id = "123", Stats = new Stats { TotalPP = Raw, Rank = 15, CountryRank = 2, RealmId = 2 } };
+                    value = new Player { Id = "123", Stats = new Stats { TotalPP = ProfileTotal ?? Raw, Rank = 15, CountryRank = 2, RealmId = 2 } };
                 else if (path == "players/123/scores?realmId=2&sort=top&personalBest=true&page=1&limit=100"
                     || path == "players/123/scores?realmId=2&sort=recent&personalBest=true&page=1&limit=100")
                 {
@@ -236,6 +240,106 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
             calculator.Dispose();
         }
 
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        [DoNotParallelize]
+        public async Task FullSyncRetriesAStaleProfileAndBoundsTheRetryBudget(bool staysStale)
+        {
+            Api api = null!;
+            Api.Created = created => api = created;
+            CalculatorInstance instance;
+            try
+            {
+                instance = await CalculatorInstance.CreateAsyncMock<Api, MockBeatLeader, MockHitBloq, MockAccSaber>(
+                    Config(), new(), _ => throw new AssertFailedException());
+            }
+            finally { Api.Created = null; }
+
+            try
+            {
+                const Leaderboard board = Leaderboard.ScoreSaber;
+                var map = await instance.GetBeatMapInfoAsync(board, PoolId, Selection());
+                map.SelectedMapSearchString = "ABC_SOLOSTANDARD_9";
+                Assert.IsNull(instance.CaptureV3ImproveGain(map, false));
+                instance.RequestFullScoreSync(board, PoolId, FullScoreSyncReason.MissingCache);
+                Assert.IsTrue(await instance.SynchronizeScores(board, PoolId, default));
+                var old = instance.GetSaveData()["ScoreSaber"].DctMapPool[PoolId];
+                api.Id++;
+                api.Raw = 210;
+                api.ProfileTotal = 200;
+                Assert.IsFalse(await instance.GetPlayerScores(board, PoolId, 100, 100, allowFullRefresh: false));
+                Assert.AreEqual(FullScoreSyncReason.TotalMismatch, instance.GetPendingFullSyncs().Single().Reason);
+
+                var started = DateTime.UtcNow;
+                Assert.IsFalse(await instance.SynchronizeScores(board, PoolId, default));
+                var retry = instance.GetV3SnapshotRetryAtUtc();
+                Assert.IsNotNull(retry);
+                Assert.IsTrue(retry >= started.AddSeconds(10) && retry <= DateTime.UtcNow.AddSeconds(10));
+                Assert.IsFalse(instance.HasScoreDataForPPGain(board, PoolId));
+                Assert.IsNull(instance.CaptureV3Gain(map.SelectedMapSearchString, out _));
+                var cachedGain = instance.CaptureV3ImproveGain(map, false);
+                Assert.IsNotNull(cachedGain);
+                Assert.AreEqual(PPGainStatus.Cached, cachedGain(201).Status);
+                var retained = instance.GetSaveData()["ScoreSaber"].DctMapPool[PoolId];
+                Assert.AreEqual(old.CurrentPlayer.Pp, retained.CurrentPlayer.Pp);
+                Assert.AreEqual(old.LsScores.Single().ScoreId, retained.LsScores.Single().ScoreId);
+                int requests = api.RecentRequests;
+                Assert.IsFalse(await instance.SynchronizeScores(board, PoolId, default));
+                Assert.AreEqual(requests, api.RecentRequests);
+                Assert.AreEqual(0, instance.GetPendingFullSyncs().Count);
+
+                var owner = instance.GetCalculator(board).GetMapPoolById(PoolId).ScoreSync;
+                owner.RetryAfterUtc = DateTime.UtcNow;
+                if (staysStale)
+                {
+                    started = DateTime.UtcNow;
+                    Assert.IsFalse(await instance.SynchronizeScores(board, PoolId, default));
+                    retry = instance.GetV3SnapshotRetryAtUtc();
+                    Assert.IsTrue(retry >= started.AddSeconds(30) && retry <= DateTime.UtcNow.AddSeconds(30));
+                    owner.RetryAfterUtc = DateTime.UtcNow;
+                    Assert.IsFalse(await instance.SynchronizeScores(board, PoolId, default));
+                    Assert.IsNull(instance.GetV3SnapshotRetryAtUtc());
+                    Assert.IsTrue(owner.RetryAfterUtc > DateTime.UtcNow.AddMinutes(14));
+                    Assert.IsFalse(instance.HasScoreDataForPPGain(board, PoolId));
+                    owner.RetryAfterUtc = DateTime.UtcNow;
+                }
+
+                api.ProfileTotal = null;
+                Assert.IsTrue(await instance.SynchronizeScores(board, PoolId, default));
+                Assert.IsNull(instance.GetV3SnapshotRetryAtUtc());
+                Assert.AreEqual(0, instance.GetPendingFullSyncs().Count);
+                Assert.IsTrue(instance.HasScoreDataForPPGain(board, PoolId));
+                var freshGain = instance.CaptureV3ImproveGain(map, false);
+                Assert.IsNotNull(freshGain);
+                Assert.AreEqual(PPGainStatus.Available, freshGain(211).Status);
+                var loadingGain = instance.CaptureV3ImproveGain(map, true);
+                Assert.IsNotNull(loadingGain);
+                Assert.AreEqual(PPGainStatus.Cached, loadingGain(211).Status);
+                foreach (double target in new[] { 1d, 10d })
+                {
+                    double? cachedRaw = ImproveTargetSearch.FindRawPP(pp => cachedGain(pp).PpGainWeighted,
+                        target, 500);
+                    Assert.IsNotNull(cachedRaw);
+                    Assert.AreEqual(200 + target, cachedRaw.Value, 0.001);
+                    double? raw = ImproveTargetSearch.FindRawPP(pp => freshGain(pp).PpGainWeighted,
+                        target, 500);
+                    Assert.IsNotNull(raw);
+                    Assert.AreEqual(210 + target, raw.Value, 0.001);
+                }
+                api.Raw = 190;
+                Assert.IsFalse(await instance.GetPlayerScores(board, PoolId, 100, 100, allowFullRefresh: false));
+                Assert.IsNull(instance.CaptureV3ImproveGain(map, false));
+                var newCurve = await instance.GetBeatMapInfoAsync(board, PoolId, Selection());
+                newCurve.SelectedMapSearchString = map.SelectedMapSearchString;
+                Assert.IsTrue(instance.IsV3MapCurrent(newCurve));
+                Assert.IsNull(instance.CaptureV3ImproveGain(newCurve, false));
+                Assert.IsTrue(instance.GetSaveData()["ScoreSaber"].DctMapPool[PoolId].ScoreSync.V3CacheInvalidated);
+                Assert.AreEqual(0, api.TopRequests);
+            }
+            finally { await instance.ShutdownAsync(); }
+        }
+
         [TestMethod]
         public async Task FullSyncAndGameplaySnapshotRemainIsolatedFromOwnerAndPoolChanges()
         {
@@ -247,6 +351,7 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
                 instance.RequestFullScoreSync(Leaderboard.ScoreSaber, PoolId, FullScoreSyncReason.MissingCache);
                 Assert.IsTrue(await instance.SynchronizeScores(Leaderboard.ScoreSaber, PoolId, CancellationToken.None));
                 var map = await instance.GetBeatMapInfoAsync(Leaderboard.ScoreSaber, PoolId, Selection());
+                map.SelectedMapSearchString = "ABC_SOLOSTANDARD_9";
                 Assert.IsTrue(instance.IsV3MapCurrent(map));
                 var capture = instance.CaptureV3Gain("ABC_SOLOSTANDARD_9", out var best);
                 Assert.AreEqual(200, best);
@@ -260,6 +365,7 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
                 instance.AssignSettings(config);
                 Assert.IsFalse(instance.HasScoreDataForPPGain(Leaderboard.ScoreSaber, PoolId));
                 Assert.IsNull(instance.CaptureV3Gain("ABC_SOLOSTANDARD_9", out _));
+                Assert.IsNull(instance.CaptureV3ImproveGain(map, false));
                 Assert.AreEqual(10, capture(210).PpGainWeighted);
             }
             finally { await instance.ShutdownAsync(); }

@@ -14,9 +14,13 @@ namespace PPPredictor.Core.Calculator
     {
         private readonly ScoreSaberV3 v3;
 
+        private sealed class InconsistentV3SnapshotException : Exception
+        {
+            internal InconsistentV3SnapshotException(string message) : base(message) { }
+        }
+
         internal override bool HasScoreDataForPPGain(PPPMapPool pool)
-            => base.HasScoreDataForPPGain(pool) && (pool.Id != PoolId || (pool.V3History != null
-                && Math.Abs(pool.V3History.Total - pool.CurrentPlayer.Pp) <= 0.001));
+            => base.HasScoreDataForPPGain(pool) && (pool.Id != PoolId || pool.HasConsistentV3History);
 
         internal override PPGainResult GetPlayerScorePPGain(string key, double pp, PPPMapPool pool)
         {
@@ -84,7 +88,7 @@ namespace PPPredictor.Core.Calculator
                 {
                     var batch = page == 1 ? first : await v3.Scores(id, page);
                     if (batch.Metadata.TotalItems != first.Metadata.TotalItems)
-                        throw new InvalidOperationException("PPv3 history changed while paging.");
+                        throw new InconsistentV3SnapshotException("PPv3 history changed while paging.");
                     foreach (var row in batch.Data)
                     {
                         var score = ParseScore(row, id);
@@ -139,12 +143,12 @@ namespace PPPredictor.Core.Calculator
                     if (profile.Pp != check.Pp || head.Metadata.TotalItems != first.Metadata.TotalItems
                         || !head.Data.Select(x => (x.Score.Id, x.Score.PP, x.Leaderboard.Id))
                             .SequenceEqual(first.Data.Select(x => (x.Score.Id, x.Score.PP, x.Leaderboard.Id))))
-                        throw new InvalidOperationException("PPv3 profile changed while paging.");
+                        throw new InconsistentV3SnapshotException("PPv3 profile or latest results changed while paging.");
                 }
 
                 var scores = candidate.Values.Where(x => x.Pp > 0).OrderByDescending(x => x.Pp).ToList();
                 var history = new ScoreSaberV3History(scores);
-                bool mismatch = Math.Abs(profile.Pp - history.Total) > 0.001;
+                bool mismatch = !history.MatchesTotal(profile.Pp);
                 lock (mapPool.DataLock)
                 {
                     NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
@@ -161,11 +165,8 @@ namespace PPPredictor.Core.Calculator
                         return false;
                     }
                     if (mismatch)
-                    {
-                        mapPool.ScoresRequireRefresh = true;
-                        owner.Request(FullScoreSyncReason.TotalMismatch);
-                        throw new InvalidOperationException("PPv3 weighted total disagrees with profile.");
-                    }
+                        throw new InconsistentV3SnapshotException(FormattableString.Invariant(
+                            $"PPv3 weighted total disagrees with profile (history minus profile: {history.Total - profile.Pp:G9} PP; ranked scores: {scores.Count})."));
                     // A complete snapshot already covers every top score.
                     if (forceFullRefresh) owner.V3LastTopCheckUtc = v3.UtcNow;
                     owner.V3CacheInvalidated = false;
@@ -189,7 +190,18 @@ namespace PPPredictor.Core.Calculator
             catch (Exception ex)
             {
                 lock (mapPool.DataLock)
-                    if (IsCurrentOwner(mapPool, owner)) mapPool.ScoreRefreshFailed = true;
+                {
+                    if (IsCurrentOwner(mapPool, owner))
+                    {
+                        owner.LastV3SnapshotMismatch = ex is InconsistentV3SnapshotException;
+                        mapPool.ScoreRefreshFailed = true;
+                        if (owner.LastV3SnapshotMismatch)
+                        {
+                            mapPool.ScoresRequireRefresh = true;
+                            owner.Request(FullScoreSyncReason.TotalMismatch);
+                        }
+                    }
+                }
                 Logging.ErrorPrint($"PPv3 scores retained: {ex.Message}");
                 return false;
             }

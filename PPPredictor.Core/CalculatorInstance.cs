@@ -242,30 +242,49 @@ namespace PPPredictor.Core
             lock (pool.DataLock) return calculator.EnsureOwner(pool).V3TopDue(DateTime.UtcNow);
         }
 
+        internal DateTime? GetV3SnapshotRetryAtUtc()
+        {
+            if (!dctCalculator.TryGetValue(Leaderboard.ScoreSaber, out var calculator)
+                || !calculator._dctMapPool.TryGetValue(ScoreSaberV3Api.PoolId, out var pool)) return null;
+            lock (pool.DataLock) return calculator.EnsureOwner(pool).V3SnapshotRetryAtUtc;
+        }
+
         internal bool IsV3MapCurrent(PPPBeatMapInfo map)
         {
             if (map?.V3Map == null) return false;
             var pool = GetCalculator(Leaderboard.ScoreSaber).GetMapPoolById(ScoreSaberV3Api.PoolId);
-            lock (pool.DataLock)
-            {
-                var age = DateTime.UtcNow - map.V3Map.FetchedUtc;
-                return pool.ScoreSaberCacheGeneration == map.V3Map.Generation
-                    && age >= TimeSpan.Zero && age < settings.ScoreSaberV3CacheDuration;
-            }
+            lock (pool.DataLock) return IsV3MapCurrent(map, pool);
         }
 
-        internal Func<double, PPGainResult> CaptureV3Gain(string key, out double? best)
+        private bool IsV3MapCurrent(PPPBeatMapInfo map, PPPMapPool pool)
+        {
+            if (map.V3Map == null) return false;
+            var age = DateTime.UtcNow - map.V3Map.FetchedUtc;
+            return pool.ScoreSaberCacheGeneration == map.V3Map.Generation
+                && age >= TimeSpan.Zero && age < settings.ScoreSaberV3CacheDuration;
+        }
+
+        internal Func<double, PPGainResult> CaptureV3Gain(string key, out double? best) =>
+            CaptureV3Gain(key, out best, null, false);
+
+        internal Func<double, PPGainResult> CaptureV3ImproveGain(PPPBeatMapInfo map, bool loadingScores) =>
+            CaptureV3Gain(map.SelectedMapSearchString, out _, map, loadingScores);
+
+        private Func<double, PPGainResult> CaptureV3Gain(string key, out double? best, PPPBeatMapInfo improveMap, bool loadingScores)
         {
             best = null;
+            if (string.IsNullOrEmpty(key)) return null;
             var (calculator, pool) = GetCalculatorAndMapPool(Leaderboard.ScoreSaber, ScoreSaberV3Api.PoolId);
             lock (pool.DataLock)
             {
-                calculator.EnsureOwner(pool);
-                if (!calculator.HasScoreDataForPPGain(pool)) return null;
+                var owner = calculator.EnsureOwner(pool);
+                if (improveMap != null && (owner.V3CacheInvalidated || !IsV3MapCurrent(improveMap, pool))) return null;
+                bool hasCurrentScores = calculator.HasScoreDataForPPGain(pool);
+                if (!hasCurrentScores && (improveMap == null || !pool.HasConsistentV3History)) return null;
                 var history = pool.V3History;
                 var total = pool.CurrentPlayer.Pp;
                 var type = settings.PpGainCalculationType;
-                var status = pool.HasRefreshFailure ? PPGainStatus.Cached : PPGainStatus.Available;
+                var status = !hasCurrentScores || loadingScores || pool.HasRefreshFailure ? PPGainStatus.Cached : PPGainStatus.Available;
                 best = history.Best(key);
                 return raw => history.Gain(key, raw, total, type, status);
             }
@@ -615,7 +634,10 @@ namespace PPPredictor.Core
                         for (int attempt = 0; attempt < attempts; attempt++)
                         {
                             lock (pool.DataLock)
+                            {
                                 if (!calculator.IsCurrentOwner(pool, owner)) return false;
+                                owner.LastV3SnapshotMismatch = false;
+                            }
                             var player = await calculator.GetProfile(pool, owner.OwnerId);
                             linked.Token.ThrowIfCancellationRequested();
                             lock (pool.DataLock)
@@ -635,12 +657,19 @@ namespace PPPredictor.Core
                                     owner.Complete(DateTime.UtcNow);
                                 }, requiredOwner: owner, initialProfile: player);
                             if (scores) return true;
+                            linked.Token.ThrowIfCancellationRequested();
                             lock (pool.DataLock)
                                 if (!calculator.IsCurrentOwner(pool, owner) || !owner.LastFetchUnconfirmed) break;
                             if (attempt + 1 < attempts) await Task.Delay(1500 * (attempt + 1), linked.Token);
                         }
                         lock (pool.DataLock)
-                            if (calculator.IsCurrentOwner(pool, owner)) { owner.Fail(DateTime.UtcNow); pool.ScoreRefreshFailed = true; }
+                        {
+                            if (calculator.IsCurrentOwner(pool, owner))
+                            {
+                                owner.Fail(DateTime.UtcNow, owner.LastV3SnapshotMismatch);
+                                pool.ScoreRefreshFailed = true;
+                            }
+                        }
                         return false;
                     }
                     catch (OperationCanceledException) when (linked.IsCancellationRequested) { throw; }
