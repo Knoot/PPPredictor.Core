@@ -48,6 +48,7 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
             internal int RealmId = 2;
             internal bool WrongMax;
             internal Action? OnCurve;
+            internal Func<string, Page<Result>>? ScorePages;
 
             public Api() => Created?.Invoke(this);
 
@@ -59,6 +60,8 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
                         DecayFactor = .965, HasPP = true, IsAcceptingScores = true };
                 else if (path == "players/123/basic?realmId=2")
                     value = new Player { Id = "123", Stats = new Stats { TotalPP = ProfileTotal ?? Raw, Rank = 15, CountryRank = 2, RealmId = 2 } };
+                else if (ScorePages != null && path.StartsWith("players/123/scores?realmId=2&", StringComparison.Ordinal))
+                    value = ScorePages(path);
                 else if (path == "players/123/scores?realmId=2&sort=top&personalBest=true&page=1&limit=100"
                     || path == "players/123/scores?realmId=2&sort=recent&personalBest=true&page=1&limit=100")
                 {
@@ -189,6 +192,109 @@ namespace PPPredictor.Core.UnitTest.LeaderBoard
             Assert.IsTrue(await calculator.GetPlayerScores(saved, 100, 100, forceFullRefresh: true));
             Assert.AreEqual(2, api.TopRequests);
             calculator.Dispose();
+        }
+
+        [TestMethod]
+        public async Task AdaptiveFullSyncRespectsTheHourlyTopCheckLimit()
+        {
+            var api = new Api();
+            var now = Epoch;
+            var calculator = new PPCalculatorScoreSaber<Api>(null, Config(), _ => throw new AssertFailedException(), api, () => now);
+            try
+            {
+                await calculator.UpdateAvailableMapPools();
+                calculator.SynchronizeOwners();
+                var pool = calculator.GetMapPoolById(PoolId);
+                Assert.IsTrue(await calculator.GetPlayerScores(pool, 100, 100,
+                    forceFullRefresh: true, prepareImproveTargets: true));
+                Assert.AreEqual(1, api.TopRequests);
+                now = Epoch.AddMinutes(20);
+                Assert.IsTrue(await calculator.GetPlayerScores(pool, 100, 100,
+                    forceFullRefresh: true, prepareImproveTargets: true));
+                Assert.AreEqual(1, api.TopRequests);
+            }
+            finally { calculator.Dispose(); }
+        }
+
+        [DataTestMethod]
+        [DataRow("before top")]
+        [DataRow("after top")]
+        [DataRow("changed head")]
+        public async Task AdaptiveFullSyncReusesValidatedTopPagesAfterGameplay(string interruption)
+        {
+            var rows = Enumerable.Range(0, 205).Select(i =>
+            {
+                var board = Rated();
+                board.Id += i;
+                board.Map.Hash = $"MAP{i}";
+                return new Result
+                {
+                    Leaderboard = board,
+                    Score = new Score { Id = i + 1, Player = new Player { Id = "123" },
+                        PP = 300 - i, Weight = Math.Pow(.965, i), PersonalBest = true, PlayOutcome = "CLEAR",
+                        CreatedAt = Epoch.AddSeconds(-i) }
+                };
+            }).ToArray();
+            var api = new Api { ProfileTotal = rows.Sum(row => row.Score.PP * row.Score.Weight) };
+            using var gameplay = new CancellationTokenSource();
+            int topHead = 0, topTail = 0, recentTail = 0;
+            api.ScorePages = path =>
+            {
+                bool top = path.Contains("&sort=top&", StringComparison.Ordinal);
+                int page = int.Parse(path.Split("&page=")[1].Split('&')[0]);
+                if (top && page == 1) topHead++;
+                if (top && page > 1) topTail++;
+                if (!top && page > 1) recentTail++;
+                if (interruption == "before top" && !top && !gameplay.IsCancellationRequested)
+                {
+                    gameplay.Cancel();
+                    NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
+                }
+                return new Page<Result>
+                {
+                    Metadata = new Metadata { TotalItems = rows.Length, TotalPages = 3, Page = page, ItemsPerPage = 100 },
+                    Data = rows.Skip((page - 1) * 100).Take(100).ToList()
+                };
+            };
+            var calculator = new PPCalculatorScoreSaber<Api>(null, Config(), _ => throw new AssertFailedException(), api, () => Epoch);
+            var previousToken = NetworkUtil.RequestCancellation;
+            try
+            {
+                await calculator.UpdateAvailableMapPools();
+                calculator.SynchronizeOwners();
+                var pool = calculator.GetMapPoolById(PoolId);
+                NetworkUtil.RequestCancellation = gameplay.Token;
+                try
+                {
+                    await calculator.GetPlayerScores(pool, 100, 100,
+                        progressChanged: (loaded, _) => { if (loaded == 100) gameplay.Cancel(); },
+                        forceFullRefresh: true, prepareImproveTargets: true);
+                    Assert.Fail("Gameplay must interrupt synchronization.");
+                }
+                catch (OperationCanceledException) { }
+                Assert.IsFalse(pool.ScoreSync.HasCompleteScores);
+                Assert.AreEqual(interruption == "before top" ? 0 : 1, topHead);
+                Assert.AreEqual(interruption == "before top", pool.ScoreSync.V3TopDue(Epoch));
+                NetworkUtil.RequestCancellation = CancellationToken.None;
+                if (interruption == "changed head")
+                {
+                    var replacement = new Score { Id = 1000, Player = rows[0].Score.Player, PP = rows[0].Score.PP,
+                        Weight = 1, PersonalBest = true, PlayOutcome = "CLEAR", CreatedAt = Epoch };
+                    rows[0] = new Result { Leaderboard = rows[0].Leaderboard, Score = replacement };
+                }
+                Assert.IsTrue(await calculator.GetPlayerScores(pool, 100, 100,
+                    forceFullRefresh: true, prepareImproveTargets: true));
+                Assert.AreEqual(1, topHead);
+                Assert.AreEqual(interruption == "changed head" ? 0 : 2, topTail);
+                Assert.AreEqual(interruption == "changed head" ? 2 : 0, recentTail);
+                Assert.AreEqual(rows.Length, pool.LsScores.Count);
+                Assert.AreEqual(rows[0].Score.Id, pool.LsScores[0].ScoreId);
+            }
+            finally
+            {
+                NetworkUtil.RequestCancellation = previousToken;
+                calculator.Dispose();
+            }
         }
 
         [TestMethod]

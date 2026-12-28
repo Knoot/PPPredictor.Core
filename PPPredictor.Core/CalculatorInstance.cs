@@ -24,7 +24,6 @@ namespace PPPredictor.Core
         private readonly object lifetimeGate = new object();
         private Task shutdown;
         private readonly SemaphoreSlim fullSyncGate = new SemaphoreSlim(1, 1);
-        private readonly SemaphoreSlim v3MapGate = new SemaphoreSlim(1, 1);
         public bool IsDisposed => Volatile.Read(ref disposed) != 0;
 
         public CalculatorInstance(Settings settings)
@@ -60,12 +59,11 @@ namespace PPPredictor.Core
             Dispose();
             await fullSyncGate.WaitAsync().ConfigureAwait(false);
             fullSyncGate.Release();
-            await v3MapGate.WaitAsync().ConfigureAwait(false);
-            v3MapGate.Dispose();
             foreach (var calculator in dctCalculator.Values)
             {
                 await calculator.Semaphore.WaitAsync().ConfigureAwait(false);
                 calculator.Semaphore.Release();
+                await calculator.MapLookupSemaphore.WaitAsync().ConfigureAwait(false);
             }
             foreach (var calculator in dctCalculator.Values) calculator.Dispose();
             fullSyncGate.Dispose();
@@ -270,6 +268,68 @@ namespace PPPredictor.Core
         internal Func<double, PPGainResult> CaptureV3ImproveGain(PPPBeatMapInfo map, bool loadingScores) =>
             CaptureV3Gain(map.SelectedMapSearchString, out _, map, loadingScores);
 
+        private ImproveScorePreview FindImprovePreview(PPCalculator calculator, PPPMapPool pool, PPPBeatMapInfo map)
+        {
+            if (pool.ImprovePreviews == null ||
+                (pool.Id == ScoreSaberV3Api.PoolId && (pool.ScoreSync.V3CacheInvalidated || !IsV3MapCurrent(map, pool)))) return null;
+            return pool.ImprovePreviews.TryGetValue(calculator.ImprovePreviewKey(map, pool), out var preview) ? preview : null;
+        }
+
+        internal bool HasImprovePreview(Leaderboard board, string poolId)
+        {
+            var (calculator, pool) = GetCalculatorAndMapPool(board, poolId);
+            lock (pool.DataLock)
+            {
+                calculator.EnsureOwner(pool);
+                return pool.ImprovePreviews != null;
+            }
+        }
+
+        internal (ImproveScorePreview Snapshot, Func<double, double> Gain, bool BestKnown) CaptureImprovePreview(
+            Leaderboard board, string poolId, PPPBeatMapInfo map)
+        {
+            if (string.IsNullOrEmpty(map?.SelectedMapSearchString)) return default;
+            var (calculator, pool) = GetCalculatorAndMapPool(board, poolId);
+            lock (pool.DataLock)
+            {
+                calculator.EnsureOwner(pool);
+                var preview = FindImprovePreview(calculator, pool, map);
+                return (preview, preview?.CaptureGain(map.SelectedMapSearchString), preview?.HasBest(map.SelectedMapSearchString) == true);
+            }
+        }
+
+        internal Task FetchImprovePersonalBest(Leaderboard board, string poolId, PPPBeatMapInfo map,
+            ImproveScorePreview expected, CancellationToken cancellation)
+        {
+            var (calculator, pool) = GetCalculatorAndMapPool(board, poolId);
+            return SemaphoreFunction(calculator.MapLookupSemaphore, async () =>
+            {
+                using (var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken, cancellation))
+                {
+                    linked.Token.ThrowIfCancellationRequested();
+                    var previousToken = NetworkUtil.RequestCancellation;
+                    NetworkUtil.RequestCancellation = linked.Token;
+                    try
+                    {
+                        ScoreSyncState owner;
+                        lock (pool.DataLock)
+                        {
+                            owner = calculator.EnsureOwner(pool);
+                            if (!ReferenceEquals(FindImprovePreview(calculator, pool, map), expected)
+                                || expected.HasBest(map.SelectedMapSearchString)) return;
+                        }
+                        double? best = await calculator.GetImprovePersonalBest(owner.OwnerId, map, pool);
+                        linked.Token.ThrowIfCancellationRequested();
+                        lock (pool.DataLock)
+                            if (best.HasValue && calculator.IsCurrentOwner(pool, owner)
+                                && ReferenceEquals(FindImprovePreview(calculator, pool, map), expected))
+                                expected.SetBest(map.SelectedMapSearchString, best.Value);
+                    }
+                    finally { NetworkUtil.RequestCancellation = previousToken; }
+                }
+            });
+        }
+
         private Func<double, PPGainResult> CaptureV3Gain(string key, out double? best, PPPBeatMapInfo improveMap, bool loadingScores)
         {
             best = null;
@@ -320,7 +380,8 @@ namespace PPPredictor.Core
         public async Task<PPPMapPoolShort> FindMapPoolForBeatMapInfoAsync(Leaderboard leaderBoard, PPPBeatMapInfo beatMapInfo)
         {
             PPCalculator calculator = GetCalculator(leaderBoard);
-            return await SemaphoreFunction(calculator.Semaphore,
+            var gate = leaderBoard == Leaderboard.AccSaber ? calculator.MapLookupSemaphore : calculator.Semaphore;
+            return await SemaphoreFunction(gate,
                 () => Task.Run(() => calculator.FindMapPoolForBeatMapInfoAsync(beatMapInfo)));
         }
 
@@ -369,7 +430,8 @@ namespace PPPredictor.Core
         public async Task<PPPBeatMapInfo> GetBeatMapInfoAsync(Leaderboard leaderBoard, string mapPoolId, PPPBeatMapInfo beatMapInfo)
         {
             (PPCalculator calculator, PPPMapPool mapPool) = GetCalculatorAndMapPool(leaderBoard, mapPoolId);
-            var gate = leaderBoard == Leaderboard.ScoreSaber && mapPoolId == ScoreSaberV3Api.PoolId ? v3MapGate : calculator.Semaphore;
+            var gate = leaderBoard == Leaderboard.ScoreSaber || leaderBoard == Leaderboard.BeatLeader || leaderBoard == Leaderboard.AccSaber
+                ? calculator.MapLookupSemaphore : calculator.Semaphore;
             var i = await SemaphoreFunction(gate,
                 () => Task.Run(() => calculator.GetBeatMapInfoAsync(beatMapInfo, mapPool))
             );
@@ -554,6 +616,7 @@ namespace PPPredictor.Core
                     scoreId = hasId ? score.scoreId : null,
                     RegisteredAtUtc = now
                 };
+                owner.DiscardInterruptedPages();
                 owner.ResetMismatch();
             }
         }
@@ -605,7 +668,8 @@ namespace PPPredictor.Core
             }
         }
 
-        public Task<bool> SynchronizeScores(Leaderboard board, string poolId, CancellationToken cancellationToken, Action<int, int> progress = null)
+        public Task<bool> SynchronizeScores(Leaderboard board, string poolId, CancellationToken cancellationToken,
+            Action<int, int> progress = null, bool prepareImproveTargets = false)
         {
             var (calculator, pool) = GetCalculatorAndMapPool(board, poolId);
             var requestedOwner = GetOwner(calculator, pool);
@@ -655,7 +719,7 @@ namespace PPPredictor.Core
                                 {
                                     calculator.CommitPlayer(pool, player, false);
                                     owner.Complete(DateTime.UtcNow);
-                                }, requiredOwner: owner, initialProfile: player);
+                                }, requiredOwner: owner, initialProfile: player, prepareImproveTargets: prepareImproveTargets);
                             if (scores) return true;
                             linked.Token.ThrowIfCancellationRequested();
                             lock (pool.DataLock)

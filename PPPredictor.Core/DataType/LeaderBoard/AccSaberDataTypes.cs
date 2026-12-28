@@ -10,9 +10,11 @@ namespace PPPredictor.Core.DataType.LeaderBoard
         {
             [JsonProperty(Required = Required.Always)]
             public string id { get; set; }
+            public string userId { get; set; }
+            public bool? active { get; set; }
             [JsonProperty(Required = Required.Always)]
             public double ap { get; set; }
-            public double weightedAp { get; set; }
+            public double weightedAp { get; set; } = -1;
             public long? scoreNoMods { get; set; }
             public string songHash { get; set; }
             public string difficulty { get; set; }

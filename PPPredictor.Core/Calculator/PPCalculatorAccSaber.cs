@@ -1,5 +1,6 @@
 ﻿using PPPredictor.Core.DataType;
 using PPPredictor.Core.DataType.Curve;
+using PPPredictor.Core.API;
 using PPPredictor.Core.DataType.MapPool;
 using PPPredictor.Core.DataType.Score;
 using PPPredictor.Core.Interface;
@@ -114,22 +115,62 @@ namespace PPPredictor.Core.Calculator
         }
 
         internal override async Task<PPPScoreCollection> GetAllScores(string userId, PPPMapPool mapPool)
+            => await GetAllScores(userId, mapPool, null, null, null);
+
+        internal override Task<PPPScoreCollection> GetAllScoresWithPreview(string userId, PPPMapPool pool,
+            ScoreSyncState owner, double? profileTotal, Action<int, int> progress) =>
+            GetAllScores(userId, pool, owner, profileTotal, progress);
+
+        private async Task<PPPScoreCollection> GetAllScores(string userId, PPPMapPool mapPool, ScoreSyncState owner,
+            double? profileTotal, Action<int, int> progress)
         {
             pendingOverallScores = null;
             if (!IsPlayerFound(mapPool)) return PPPScoreCollection.Failed();
             try
             {
                 if (mapPool.Id == unsetPoolId) return new PPPScoreCollection();
+                List<AccSaberScores> previewScores = null;
+                if (owner != null && accsaberapi is AccSaberApi live)
+                {
+                    long ratingRevision;
+                    bool published = false;
+                    ScorePageCheckpoint<AccSaberScorePage> checkpoint = null;
+                    lock (mapPool.DataLock)
+                    {
+                        ratingRevision = owner.RatingRevision;
+                        if (profileTotal.HasValue && IsCurrentOwner(mapPool, owner) && owner.ExpectedScores.Count == 0)
+                        {
+                            checkpoint = owner.AccSaberPages;
+                            if (checkpoint?.Matches(owner, profileTotal.Value) == true)
+                                published = mapPool.ImprovePreviews != null;
+                            else
+                            {
+                                if (checkpoint != null) mapPool.ImprovePreviews = null;
+                                checkpoint = owner.AccSaberPages = new ScorePageCheckpoint<AccSaberScorePage>(owner, profileTotal.Value);
+                            }
+                        }
+                    }
+                    previewScores = await live.GetScoresWithPreview(userId, mapPool.Id, (page, total) =>
+                    {
+                        if (!published) published = TryPublishAccSaberPreview(mapPool, owner, page, ratingRevision);
+                        progress?.Invoke(page.Count, total);
+                    }, checkpoint, () =>
+                    {
+                        lock (mapPool.DataLock)
+                            if (IsCurrentOwner(mapPool, owner)) mapPool.ImprovePreviews = null;
+                        published = false;
+                    });
+                }
                 if (mapPool.MapPoolType != MapPoolType.Default)
                 {
 
-                    List<AccSaberScores> lsAccSaberScores = await accsaberapi.GetAllScoresByPool(userId, mapPool.Id);
+                    List<AccSaberScores> lsAccSaberScores = previewScores ?? await accsaberapi.GetAllScoresByPool(userId, mapPool.Id);
                     return new PPPScoreCollection(lsAccSaberScores, 0);
                 }
                 else
                 {
                     //Special case for overall leaderboard need the scores seperated
-                    List<AccSaberScores> lsAccSaberScores = await accsaberapi.GetAllScores(userId);
+                    List<AccSaberScores> lsAccSaberScores = previewScores ?? await accsaberapi.GetAllScores(userId);
                     if (lsAccSaberScores.Any(x => double.IsNaN(x.ap) || double.IsInfinity(x.ap) || x.ap < 0))
                         throw new InvalidOperationException("AccSaber returned an invalid AP value.");
                     var newScores = new[] { "standard", "tech", "true" }.ToDictionary(x => x,
@@ -158,11 +199,61 @@ namespace PPPredictor.Core.Calculator
                     return result;
                 }
             }
+            catch (OperationCanceledException) when (NetworkUtil.RequestCancellation.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 Logging.ErrorPrint($"PPCalculatorAccSaber GetAllScores Error: {ex.Message}");
                 return PPPScoreCollection.Failed();
             }
+        }
+
+        private bool TryPublishAccSaberPreview(PPPMapPool pool, ScoreSyncState owner, List<AccSaberScores> rows, long ratingRevision)
+        {
+            if (rows.Count == 0) return false;
+            bool overall = pool.MapPoolType == MapPoolType.Default;
+            string[] categories = overall ? new[] { "standard", "tech", "true" } : new[] { pool.Id };
+            var scores = categories.ToDictionary(key => key, _ => new List<ShortScore>());
+            foreach (var row in rows)
+            {
+                if (row.ap == 0) continue;
+                string category = NormalizeCategoryToPoolId(row.categoryDisplayName);
+                if (!scores.TryGetValue(category, out var list)) return false;
+                if (overall && (Math.Abs(row.weightedAp - row.ap * AccSaberWeight(list.Count)) > 0.000001
+                    || (list.Count > 0 && row.ap > list[list.Count - 1].Pp))) return false;
+                var score = new PPPScore(row);
+                list.Add(new ShortScore(CreateSeachString(score.SongHash, score.GameMode, (int)score.Difficulty1), score.Pp));
+            }
+            if (scores.Values.Any(list => list.Select(score => score.Searchstring).Distinct().Count() != list.Count))
+                return false;
+            var frontier = rows[rows.Count - 1];
+            var cutoffs = scores.ToDictionary(x => x.Key, x =>
+            {
+                if (!overall) return frontier.ap;
+                // AccSaber rounds weighted AP to six decimals. The next score in this
+                // category cannot outweigh the last row in the global ordering.
+                double maxRaw = (frontier.weightedAp + 0.000001) / AccSaberWeight(x.Value.Count);
+                return x.Value.Count == 0 ? maxRaw : Math.Min(maxRaw, x.Value[x.Value.Count - 1].Pp);
+            });
+            double remaining = scores.Sum(x => cutoffs[x.Key] * (1 + Math.Exp(WeightSlope * WeightCenter))
+                * Math.Exp(-WeightSlope * x.Value.Count) / (1 - Math.Exp(-WeightSlope)));
+            if (remaining > ImproveScorePreview.MaxTail) return false;
+            return PublishImprovePreviews(pool, owner, scores.ToDictionary(x => x.Key,
+                x => new ImproveScorePreview(x.Value, AccSaberWeight, cutoffs[x.Key])), ratingRevision);
+        }
+
+        internal override string ImprovePreviewKey(PPPBeatMapInfo map, PPPMapPool pool)
+        {
+            if (pool.MapPoolType != MapPoolType.Default) return pool.Id;
+            var rated = pool.LsLeaderboadInfo.FirstOrDefault(x => x.Searchstring == map.SelectedMapSearchString);
+            return NormalizeCategoryToPoolId(rated?.Category);
+        }
+
+        internal override Task<double?> GetImprovePersonalBest(string userId, PPPBeatMapInfo map, PPPMapPool pool)
+        {
+            string category;
+            lock (pool.DataLock) category = ImprovePreviewKey(map, pool);
+            return string.IsNullOrEmpty(category) || !(accsaberapi is AccSaberApi live)
+                ? Task.FromResult<double?>(null) : live.GetPersonalBest(userId, map, category);
         }
 
         internal override double? GetComparableTotal(PPPMapPool pool)
@@ -236,14 +327,13 @@ namespace PPPredictor.Core.Calculator
                 string.Equals(x.Searchstring, score.hash, StringComparison.OrdinalIgnoreCase));
         }
 
-        protected override double CalculateWeightMulitplier(int index, float accumulationConstant)
-        {
-            double y1 = 0.1;
-            double x1 = 15;
-            double k = 0.4;
-            double x0 = -(Math.Log((1 - y1) / (y1 * Math.Exp(k * x1) - 1)) / k);
-            return (1 + Math.Exp(-k * x0)) / (1 + Math.Exp(k * (index - 1 - x0)));
-        }
+        private const double WeightSlope = 0.4;
+        private static readonly double WeightCenter = -Math.Log((1 - 0.1) / (0.1 * Math.Exp(WeightSlope * 15) - 1)) / WeightSlope;
+
+        private static double AccSaberWeight(int index) =>
+            (1 + Math.Exp(-WeightSlope * WeightCenter)) / (1 + Math.Exp(WeightSlope * (index - WeightCenter)));
+
+        protected override double CalculateWeightMulitplier(int index, float accumulationConstant) => AccSaberWeight(index - 1);
 
         internal override PPGainResult GetPlayerScorePPGain(string mapSearchString, double pp, PPPMapPool mapPool)
         {

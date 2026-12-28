@@ -121,6 +121,14 @@ namespace PPPredictor.Core.DataType.LeaderBoard
             public BeatLeaderLeaderboard leaderboard { get; set; } = new BeatLeaderLeaderboard();
         }
 
+        public class BeatLeaderAddressedScore
+        {
+            public string playerId { get; set; }
+            public BeatLeaderSong song { get; set; }
+            public BeatLeaderDifficulty difficulty { get; set; }
+            public float pp { get; set; } = -1;
+        }
+
         public class BeatLeaderPlayerScoreListMetaData
         {
             [JsonProperty(Required = Required.Always)]

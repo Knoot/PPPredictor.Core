@@ -11,8 +11,9 @@ namespace PPPredictor.Core.Calculator
     {
         private readonly Dictionary<string, int> positions = new Dictionary<string, int>();
         private readonly double[] scores, prefix;
+        internal const double TotalTolerance = 0.001;
         internal double Total => prefix[scores.Length];
-        internal bool MatchesTotal(double total) => Math.Abs(Total - total) <= 0.001;
+        internal bool MatchesTotal(double total) => Math.Abs(Total - total) <= TotalTolerance;
 
         internal ScoreSaberV3History(List<ShortScore> sorted)
         {

@@ -76,6 +76,15 @@ namespace PPPredictor.Core.Calculator
             return Task.FromResult(new PPPScoreCollection());
         }
 
+        internal override bool CanLoadTopScores(PPPMapPool pool) =>
+            scoresaberAPI is IScoreSaberTopScores && pool.Id != ScoreSaberV3Api.PoolId;
+
+        internal override async Task<PPPScoreCollection> GetTopScores(string userId, int page, PPPMapPool pool) =>
+            new PPPScoreCollection(await ((IScoreSaberTopScores)scoresaberAPI).GetTopScores(userId, page));
+
+        internal override Task<double?> GetImprovePersonalBest(string userId, PPPBeatMapInfo map, PPPMapPool pool) =>
+            v3?.PersonalBest(userId, map, pool.Id == ScoreSaberV3Api.PoolId ? 2 : 1) ?? Task.FromResult<double?>(null);
+
         internal override async Task<List<PPPPlayer>> GetPlayers(double fetchIndexPage, PPPMapPool mapPool)
         {
             try

@@ -15,16 +15,23 @@ namespace PPPredictor.Core.Calculator
     {
         private const double SCORETHRESHOLD = 0.0000000001;
         private readonly SemaphoreSlim semaphore = new SemaphoreSlim(1, 1);
+        internal readonly SemaphoreSlim MapLookupSemaphore = new SemaphoreSlim(1, 1);
         internal PPPLeaderboardInfo _leaderboardInfo;
         protected volatile Settings _settings;
         internal Dictionary<string, PPPMapPool> _dctMapPool = new Dictionary<string, PPPMapPool>();
 
         public SemaphoreSlim Semaphore => semaphore;
-        internal virtual void Dispose() { semaphore.Dispose(); }
+        internal virtual void Dispose()
+        {
+            semaphore.Dispose();
+            MapLookupSemaphore.Dispose();
+        }
         internal Func<DateTime> RankCacheUtcNow { get; set; } = () => DateTime.UtcNow;
 
         internal virtual void AssignSettings(Settings settings) => _settings = settings;
         protected string PlatformAccountId => _settings.PlatformAccountId;
+
+        private sealed class InconsistentTopOrderException : Exception { }
 
         public event EventHandler OnMapPoolRefreshed;
 
@@ -102,6 +109,7 @@ namespace PPPredictor.Core.Calculator
             var owner = previous.ForOwner(platformId, userId);
             if (ReferenceEquals(previous, owner)) return owner;
             pool.ScoreSync = owner;
+            pool.ImprovePreviews = null;
             if (pool.LsScores == null || pool.LsScores.Count != 0) pool.LsScores = new List<ShortScore>();
             pool.DctScorePositionLookup.Clear();
             pool.DtLastScoreSet = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -220,8 +228,39 @@ namespace PPPredictor.Core.Calculator
 
         internal virtual string GetUserId() => _settings.UserId;
 
+        internal virtual bool CanLoadTopScores(PPPMapPool pool) => false;
+
+        internal virtual Task<PPPScoreCollection> GetTopScores(string userId, int page, PPPMapPool pool) =>
+            throw new NotSupportedException();
+
+        internal virtual Task<ScorePageCheckpoint<PPPScoreCollection>> PrepareTopScoreCheckpoint(string userId,
+            PPPMapPool pool, ScoreSyncState owner, double profileTotal) =>
+            Task.FromResult<ScorePageCheckpoint<PPPScoreCollection>>(null);
+
+        internal virtual Task<PPPScoreCollection> GetAllScoresWithPreview(string userId, PPPMapPool pool,
+            ScoreSyncState owner, double? profileTotal, Action<int, int> progress) => GetAllScores(userId, pool);
+
+        internal virtual Task<double?> GetImprovePersonalBest(string userId, PPPBeatMapInfo map, PPPMapPool pool) =>
+            Task.FromResult<double?>(null);
+
+        internal virtual string ImprovePreviewKey(PPPBeatMapInfo map, PPPMapPool pool) => pool.Id;
+
+        protected bool PublishImprovePreviews(PPPMapPool pool, ScoreSyncState owner, Dictionary<string, ImproveScorePreview> previews,
+            long? ratingRevision = null)
+        {
+            lock (pool.DataLock)
+            {
+                NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
+                if (!IsCurrentOwner(pool, owner) || (ratingRevision.HasValue && ratingRevision != owner.RatingRevision))
+                    return false;
+                pool.ImprovePreviews = previews;
+                return true;
+            }
+        }
+
         internal virtual async Task<bool> GetPlayerScores(PPPMapPool mapPool, int pageSize, int largePageSize, bool fetchOnePage = false, Action<int, int> progressChanged = null, PPPScoreSetData expectedScore = null, bool forceFullRefresh = false, bool allowFullRefresh = true,
-            bool requireAllExpected = false, Action onCommitted = null, ScoreSyncState requiredOwner = null, PPPPlayer initialProfile = null)
+            bool requireAllExpected = false, Action onCommitted = null, ScoreSyncState requiredOwner = null, PPPPlayer initialProfile = null,
+            bool prepareImproveTargets = false)
         {
             ScoreSyncState owner = null;
             try
@@ -230,6 +269,7 @@ namespace PPPredictor.Core.Calculator
                 Dictionary<string, ShortScore> cached;
                 Dictionary<string, PPPScoreSetData> expected;
                 DateTimeOffset lastScoreSet;
+                long ratingRevision;
                 bool hadCache;
                 lock (mapPool.DataLock)
                 {
@@ -246,9 +286,19 @@ namespace PPPredictor.Core.Calculator
                         .ToDictionary(x => x.Key, x => new ShortScore(x.Key, x.Max(score => score.Pp)));
                     expected = new Dictionary<string, PPPScoreSetData>(mapPool.ScoreSync.ExpectedScores, StringComparer.OrdinalIgnoreCase);
                     lastScoreSet = mapPool.DtLastScoreSet;
+                    ratingRevision = owner.RatingRevision;
                 }
                 bool useAll = _leaderboardInfo.HasGetAllScoresFunctionality
                     && (!_leaderboardInfo.HasGetRecentScoresFunctionality || cached.Count == 0 || forceFullRefresh);
+                bool sorted = prepareImproveTargets && forceFullRefresh && expected.Count == 0
+                    && expectedScore == null && CanLoadTopScores(mapPool);
+                var checkpoint = sorted && initialProfile != null
+                    ? await PrepareTopScoreCheckpoint(userId, mapPool, owner, initialProfile.Pp) : null;
+                bool previewPublished = false;
+                if (checkpoint?.Pages.Count > 0)
+                    lock (mapPool.DataLock) previewPublished = mapPool.ImprovePreviews != null;
+                int positiveCount = 0;
+                double lastPoints = double.PositiveInfinity;
                 bool confirmed = expectedScore == null;
                 bool complete = false, more = true;
                 (double Total, double ItemsPerPage)? pageMetadata = null;
@@ -259,7 +309,13 @@ namespace PPPredictor.Core.Calculator
                 while (more)
                 {
                     NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
-                    var scores = useAll ? await GetAllScores(userId, mapPool)
+                    bool replayPage = checkpoint?.Pages.Count >= page;
+                    var scores = useAll
+                        ? await (prepareImproveTargets && expected.Count == 0 && expectedScore == null
+                            ? GetAllScoresWithPreview(userId, mapPool, owner, initialProfile?.Pp, progressChanged)
+                            : GetAllScores(userId, mapPool))
+                        : replayPage ? checkpoint.Pages[page - 1]
+                        : sorted ? await GetTopScores(userId, page, mapPool)
                         : await GetRecentScores(userId, forceFullRefresh || cached.Count == 0 ? largePageSize : pageSize, page, mapPool);
                     NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
                     if (scores == null || scores.IsError) throw new InvalidOperationException("Score fetch failed.");
@@ -274,12 +330,16 @@ namespace PPPredictor.Core.Calculator
                     bool reachedEnd = scores.Page * scores.ItemsPerPage >= scores.Total;
                     complete = useAll || (scores.HasPageMetadata && reachedEnd);
                     more = !useAll && !reachedEnd;
-                    if (!useAll && scores.Total > 0 && scores.ItemsPerPage > 0)
-                        progressChanged?.Invoke((int)Math.Min(scores.Page * scores.ItemsPerPage, scores.Total), (int)scores.Total);
                     foreach (PPPScore score in scores.LsPPPScore)
                     {
                         if (double.IsNaN(score.Pp) || double.IsInfinity(score.Pp) || score.Pp < 0)
                             throw new InvalidOperationException("API returned invalid score PP.");
+                        if (sorted)
+                        {
+                            if (score.Pp > lastPoints) throw new InconsistentTopOrderException();
+                            lastPoints = score.Pp;
+                            if (score.Pp > 0) positiveCount++;
+                        }
                         string key = CreateSeachString(score.SongHash, score.GameMode, (int)score.Difficulty1);
                         if (fetched.TryGetValue(key, out var duplicate) && !useAll && (scores.HasPageMetadata || duplicate.Pp != score.Pp))
                             throw new InvalidOperationException("API returned duplicate or conflicting scores; refusing an inconsistent snapshot.");
@@ -291,19 +351,37 @@ namespace PPPredictor.Core.Calculator
                             && (expectedScore == null || confirmed)) more = false;
                         if (score.TimeSet > newest) newest = score.TimeSet;
                     }
+                    if (sorted && more && lastPoints > 0 && !previewPublished
+                        && ImproveScorePreview.GeometricTail(lastPoints, positiveCount, mapPool.AccumulationConstant) <= ImproveScorePreview.MaxTail)
+                    {
+                        previewPublished = PublishImprovePreviews(mapPool, owner, new Dictionary<string, ImproveScorePreview>
+                        {
+                            [mapPool.Id] = new ImproveScorePreview(fetched.Values, i => CalculateWeightMulitplier(i + 1, mapPool.AccumulationConstant), lastPoints)
+                        }, ratingRevision);
+                    }
+                    if (sorted && lastPoints == 0)
+                    {
+                        complete = true;
+                        more = false;
+                    }
+                    if (checkpoint != null && !replayPage) checkpoint.Pages.Add(scores);
+                    if (!useAll && scores.Total > 0 && scores.ItemsPerPage > 0)
+                        progressChanged?.Invoke((int)Math.Min(scores.Page * scores.ItemsPerPage, scores.Total), (int)scores.Total);
                     if (!forceFullRefresh && !useAll && hadCache)
                     {
                         if (fetchOnePage && expectedScore == null) more = false;
                         if (expectedScore != null && (confirmed || page >= 3)) more = false;
                     }
                     page++;
-                    await Task.Delay(_leaderboardInfo.TaskDelayValue, NetworkUtil.RequestCancellation);
+                    if (!replayPage) await Task.Delay(_leaderboardInfo.TaskDelayValue, NetworkUtil.RequestCancellation);
                 }
                 NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
                 lock (mapPool.DataLock)
                 {
                     NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
                     if (!IsCurrentOwner(mapPool, owner)) return false;
+                    if (ratingRevision != owner.RatingRevision)
+                        throw new InvalidOperationException("Ratings changed while loading scores.");
                     List<string> expiredKeys = null;
                     if (requireAllExpected)
                     {
@@ -340,7 +418,12 @@ namespace PPPredictor.Core.Calculator
                     mapPool.ScoreSync.OwnerId = userId;
                     mapPool.ScoreSync.LastFetchWasComplete = complete;
                     mapPool.ScoreSync.ScoreRevision++;
-                    if (complete) mapPool.ScoresRequireRefresh = false;
+                    owner.DiscardInterruptedPages();
+                    if (complete)
+                    {
+                        mapPool.ScoresRequireRefresh = false;
+                        mapPool.ImprovePreviews = null;
+                    }
                     foreach (var key in confirmedKeys)
                         if (mapPool.ScoreSync.ExpectedScores.TryGetValue(key, out var current) && ReferenceEquals(current, expected[key]))
                         {
@@ -365,12 +448,26 @@ namespace PPPredictor.Core.Calculator
                 return confirmed;
             }
             catch (OperationCanceledException) when (NetworkUtil.RequestCancellation.IsCancellationRequested) { throw; }
+            catch (InconsistentTopOrderException)
+            {
+                lock (mapPool.DataLock)
+                {
+                    if (!IsCurrentOwner(mapPool, owner)) return false;
+                    mapPool.ImprovePreviews = null;
+                    owner.DiscardInterruptedPages();
+                }
+                Logging.InfoPrint($"{_leaderboardInfo.LeaderboardName}/{mapPool.Id}: top scores are out of order; loading recent history.");
+                return await GetPlayerScores(mapPool, pageSize, largePageSize, fetchOnePage, progressChanged, expectedScore,
+                    forceFullRefresh, allowFullRefresh, requireAllExpected, onCommitted, owner, initialProfile);
+            }
             catch (Exception ex)
             {
                 lock (mapPool.DataLock)
                     if (owner != null && IsCurrentOwner(mapPool, owner))
                     {
                         mapPool.ScoreRefreshFailed = true;
+                        if (prepareImproveTargets) mapPool.ImprovePreviews = null;
+                        owner.DiscardInterruptedPages();
                         owner.ResetMismatch();
                     }
                 Logging.ErrorPrint($"PPPredictor getPlayerScores Error; keeping cached scores: {ex.Message}");
@@ -404,8 +501,13 @@ namespace PPPredictor.Core.Calculator
             foreach (var pool in _dctMapPool.Values)
             {
                 lock (pool.DataLock)
-                    if (!(pool.Curve is DataType.Curve.ScoreSaberV3Curve)
-                        && pool.LsScores?.Any(x => x.Searchstring == searchString) == true) pool.ScoresRequireRefresh = true;
+                {
+                    if (pool.Curve is DataType.Curve.ScoreSaberV3Curve) continue;
+                    pool.ImprovePreviews = null;
+                    pool.ScoreSync.DiscardInterruptedPages();
+                    pool.ScoreSync.RatingRevision++;
+                    if (pool.LsScores?.Any(x => x.Searchstring == searchString) == true) pool.ScoresRequireRefresh = true;
+                }
             }
         }
 

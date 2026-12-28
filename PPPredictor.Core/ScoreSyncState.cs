@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using PPPredictor.Core.Calculator;
 using PPPredictor.Core.DataType;
+using PPPredictor.Core.DataType.Score;
+using static PPPredictor.Core.DataType.LeaderBoard.AccSaberDataTypes;
 
 namespace PPPredictor.Core
 {
@@ -19,6 +22,9 @@ namespace PPPredictor.Core
         public FullScoreSyncReason PendingReason { get; set; }
 
         internal long ScoreRevision, ProfileRevision, ObservedScoreRevision, ObservedProfileRevision;
+        internal long RatingRevision;
+        internal ScorePageCheckpoint<PPPScoreCollection> BeatLeaderTopPages;
+        internal ScorePageCheckpoint<AccSaberScorePage> AccSaberPages;
         internal bool LastFetchWasComplete;
         internal bool LastFetchUnconfirmed;
         internal bool LastV3SnapshotMismatch;
@@ -114,6 +120,12 @@ namespace PPPredictor.Core
             PendingReason = FullScoreSyncReason.None;
             V3SnapshotRetryCount = 0;
             ResetMismatch();
+        }
+
+        internal void DiscardInterruptedPages()
+        {
+            BeatLeaderTopPages = null;
+            AccSaberPages = null;
         }
 
         internal void Fail(DateTime now, bool v3SnapshotMismatch = false)

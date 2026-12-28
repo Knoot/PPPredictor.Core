@@ -15,9 +15,13 @@ namespace PPPredictor.Core.API
         private readonly HttpClient client;
         public void Dispose() { client.Dispose(); }
 
-        public BeatleaderAPI()
+        public BeatleaderAPI() : this(new HttpClient())
         {
-            client = new HttpClient();
+        }
+
+        internal BeatleaderAPI(HttpClient client)
+        {
+            this.client = client;
             client.DefaultRequestHeaders.Accept.Clear();
             client.DefaultRequestHeaders.Add("User-Agent", "PPPredictor");
             client.DefaultRequestHeaders.Accept.Add(
@@ -53,6 +57,26 @@ namespace PPPredictor.Core.API
                 requestUrl = $"/player/{userId}/scores?sortBy={sortBy}&order={order}&page={page}&count={count}&eventId={eventId}";
             }
             return await NetworkUtil.GetDataAsync<BeatLeaderPlayerScoreList>(client, DataType.Enums.Leaderboard.BeatLeader, "GetPlayerScores", requestUrl);
+        }
+
+        internal Task<BeatLeaderPlayerScoreList> GetRankedTopScores(string userId, int page, long context) =>
+            NetworkUtil.GetDataAsync<BeatLeaderPlayerScoreList>(client, DataType.Enums.Leaderboard.BeatLeader, "GetRankedTopScores",
+                $"/player/{userId}/scores?sortBy=pp&order=desc&page={page}&count=100&leaderboardContext={context}&type=ranked");
+
+        internal async Task<double?> GetPersonalBest(string userId, DataType.PPPBeatMapInfo map, long context)
+        {
+            string hash = Uri.EscapeDataString(map.CustomLevelHash);
+            string difficulty = Uri.EscapeDataString(map.BeatmapKey.difficulty.ToString());
+            string mode = Uri.EscapeDataString(map.BeatmapKey.serializedName);
+            var score = await NetworkUtil.GetDataAsync<BeatLeaderAddressedScore>(client, DataType.Enums.Leaderboard.BeatLeader,
+                "GetPersonalBest", $"/score/{context}/{userId}/{hash}/{difficulty}/{mode}", allowNotFound: true);
+            if (score == null) return 0;
+            if (score.playerId != userId || !string.Equals(score.song?.hash, map.CustomLevelHash, StringComparison.OrdinalIgnoreCase)
+                || score.difficulty?.value != (int)map.BeatmapKey.difficulty
+                || !string.Equals(score.difficulty.modeName, map.BeatmapKey.serializedName, StringComparison.OrdinalIgnoreCase)
+                || !(score.pp >= 0) || double.IsInfinity(score.pp))
+                throw new InvalidOperationException("Invalid BeatLeader personal best.");
+            return score.pp;
         }
 
         public async Task<BeatLeaderPlayerList> GetPlayersInLeaderboard(string sortBy, int page, int? count, string order, long leaderboardContextId)

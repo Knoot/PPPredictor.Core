@@ -41,6 +41,7 @@ namespace PPPredictor.Core.DataType.MapPool
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public Guid ScoreSaberCacheGeneration { get; set; }
         internal Calculator.ScoreSaberV3History V3History { get; set; }
+        internal Dictionary<string, Calculator.ImproveScorePreview> ImprovePreviews { get; set; }
         internal bool HasConsistentV3History => ScoreSync.HasCompleteScores
             && V3History != null && CurrentPlayer != null && V3History.MatchesTotal(CurrentPlayer.Pp);
         public int BeatLeaderPPVersion { get; set; }

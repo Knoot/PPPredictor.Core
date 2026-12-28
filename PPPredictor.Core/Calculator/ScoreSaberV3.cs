@@ -39,7 +39,7 @@ namespace PPPredictor.Core.Calculator
 
         public void Dispose() => requests.Dispose();
 
-        private async Task<T> Request<T>(string path, bool allowNotFound = false) where T : new()
+        private async Task<T> Request<T>(string path, bool allowNotFound = false, Action onRequest = null) where T : new()
         {
             var previous = NetworkUtil.RequestCancellation;
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(previous, menuToken?.Invoke() ?? default))
@@ -52,6 +52,7 @@ namespace PPPredictor.Core.Calculator
                     var delay = nextRequest - DateTime.UtcNow;
                     if (delay > TimeSpan.Zero) await Task.Delay(delay, cancellation);
                     cancellation.ThrowIfCancellationRequested();
+                    onRequest?.Invoke();
                     nextRequest = DateTime.UtcNow.AddMilliseconds(250);
                     return await api.GetV3<T>(path, allowNotFound);
                 }
@@ -98,11 +99,25 @@ namespace PPPredictor.Core.Calculator
 
         internal DateTime UtcNow => now();
 
-        internal async Task<Page<Result>> Scores(string id, int page, string sort = "recent")
+        internal async Task<Page<Result>> Scores(string id, int page, string sort = "recent", Action onRequest = null)
         {
-            var response = await Request<Page<Result>>($"players/{id}/scores?realmId=2&sort={sort}&personalBest=true&page={page}&limit=100");
+            var response = await Request<Page<Result>>($"players/{id}/scores?realmId=2&sort={sort}&personalBest=true&page={page}&limit=100",
+                onRequest: onRequest);
             response.Validate(page, 100);
             return response;
+        }
+
+        internal async Task<double?> PersonalBest(string id, PPPBeatMapInfo map, int realm)
+        {
+            string hash = Uri.EscapeDataString(map.CustomLevelHash);
+            string mode = Uri.EscapeDataString("Solo" + map.BeatmapKey.serializedName);
+            int difficulty = (int)map.BeatmapKey.difficulty;
+            var score = await Request<Score>($"players/{id}/scores/hash/{hash}/{mode}/{difficulty}?realmId={realm}", true);
+            if (score == null) return 0;
+            if (score.Player?.Id != id || !score.PersonalBest || score.Id <= 0 || score.PlayOutcome != "CLEAR"
+                || !(score.PP >= 0) || double.IsInfinity(score.PP))
+                throw new InvalidOperationException("Invalid ScoreSaber personal best.");
+            return score.PP;
         }
 
         internal void Invalidate(PPPMapPool pool)

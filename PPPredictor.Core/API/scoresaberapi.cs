@@ -8,16 +8,25 @@ using static PPPredictor.Core.DataType.LeaderBoard.ScoreSaberDataTypes;
 
 namespace PPPredictor.Core.API
 {
+    internal interface IScoreSaberTopScores
+    {
+        Task<ScoreSaberPlayerScoreList> GetTopScores(string playerId, int page);
+    }
+
     [ExcludeFromCodeCoverage]
-    internal class ScoresaberAPI : IScoresaberAPI, IScoreSaberV3Api, IDisposable
+    internal class ScoresaberAPI : IScoresaberAPI, IScoreSaberV3Api, IScoreSaberTopScores, IDisposable
     {
         private static readonly string baseUrl = "https://scoresaber.com/api/";
         private readonly HttpClient client;
         public void Dispose() { client.Dispose(); }
 
-        public ScoresaberAPI()
+        public ScoresaberAPI() : this(new HttpClient())
         {
-            client = new HttpClient();
+        }
+
+        internal ScoresaberAPI(HttpClient client)
+        {
+            this.client = client;
             client.DefaultRequestHeaders.Accept.Clear();
             client.DefaultRequestHeaders.Add("User-Agent", "PPPredictor");
             client.DefaultRequestHeaders.Accept.Add(
@@ -45,6 +54,10 @@ namespace PPPredictor.Core.API
         {
             return await NetworkUtil.GetDataAsync<ScoreSaberPlayerScoreList>(client, DataType.Enums.Leaderboard.ScoreSaber, "GetPlayerScores", $"player/{playerId}/scores?limit={limit}&sort=recent&page={page}&withMetadata=true");
         }
+
+        public Task<ScoreSaberPlayerScoreList> GetTopScores(string playerId, int page) =>
+            NetworkUtil.GetDataAsync<ScoreSaberPlayerScoreList>(client, DataType.Enums.Leaderboard.ScoreSaber, "GetTopScores",
+                $"player/{playerId}/scores?limit=100&sort=top&page={page}&withMetadata=true");
 
         public Task<ScoreSaberLeaderboardInfo> GetLeaderboardInfo(string hash, int difficulty, string gameMode)
         {

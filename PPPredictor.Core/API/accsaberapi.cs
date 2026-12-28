@@ -1,3 +1,4 @@
+using PPPredictor.Core.Calculator;
 using PPPredictor.Core.Interface;
 using System;
 using System.Collections.Generic;
@@ -33,14 +34,71 @@ namespace PPPredictor.Core.API
             client.BaseAddress = new Uri(baseUrl);
         }
 
-        public async Task<List<AccSaberScores>> GetAllScores(string userId)
+        public Task<List<AccSaberScores>> GetAllScores(string userId) => GetPagedScores(userId, null, null);
+
+        internal async Task<List<AccSaberScores>> GetScoresWithPreview(string userId, string poolId,
+            Action<List<AccSaberScores>, int> onPage, ScorePageCheckpoint<AccSaberScorePage> checkpoint,
+            Action invalidatePreview)
+        {
+            string categoryId = poolId == "overall" ? null : await GetCategoryId(poolId);
+            if (poolId != "overall" && string.IsNullOrEmpty(categoryId))
+                throw new InvalidOperationException("Unknown AccSaber category.");
+            return await GetPagedScores(userId, categoryId, onPage, checkpoint, invalidatePreview);
+        }
+
+        private async Task<List<AccSaberScores>> GetPagedScores(string userId, string categoryId,
+            Action<List<AccSaberScores>, int> onPage, ScorePageCheckpoint<AccSaberScorePage> checkpoint = null,
+            Action invalidatePreview = null)
         {
             var scores = new List<AccSaberScores>();
             var scoreIds = new HashSet<string>(StringComparer.Ordinal);
             int pageSize = 0, total = 0;
+            double previousSortValue = double.PositiveInfinity;
+            string filter = categoryId == null ? string.Empty : "&categoryId=" + Uri.EscapeDataString(categoryId);
+            bool weightedOrder = onPage != null && categoryId == null;
+            string order = weightedOrder ? "sort=weightedAp,desc&sort=ap,desc" : "sort=ap,desc";
+            Task<AccSaberScorePage> FetchPage(int page, int size, string sort) =>
+                NetworkUtil.GetDataAsync<AccSaberScorePage>(client, DataType.Enums.Leaderboard.AccSaber,
+                    "GetAllScores", $"users/{userId}/scores?page={page}&size={size}&{sort}{filter}");
+
+            if (checkpoint != null)
+            {
+                // A new PB far below the AP leaders can leave the rounded profile total unchanged.
+                AccSaberScorePage recent = null;
+                bool resume = false;
+                try
+                {
+                    var latest = await FetchPage(0, CheckSize, "sort=timeSet,desc");
+                    if (ValidCheck(latest, categoryId) && latest.content.All(row => row.timeSet != default)
+                        && latest.content.SequenceEqual(latest.content.OrderByDescending(row => row.timeSet)))
+                        recent = latest;
+                    if (checkpoint.Pages.Count > 0 && recent != null && checkpoint.RecentHead != null
+                        && SameHead(checkpoint.RecentHead, recent) && recent.totalElements == checkpoint.Pages[0].totalElements)
+                    {
+                        var top = await FetchPage(0, CheckSize, order);
+                        resume = ValidCheck(top, categoryId) && SameHead(checkpoint.Pages[0], top);
+                    }
+                }
+                catch (Exception ex) when (!NetworkUtil.RequestCancellation.IsCancellationRequested)
+                {
+                    Logging.InfoPrint($"AccSaber/{categoryId ?? "overall"}: cannot verify the interrupted history: {ex.Message}");
+                }
+                NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
+                if (resume)
+                    Logging.InfoPrint($"AccSaber/{categoryId ?? "overall"}: resuming history from page {checkpoint.Pages.Count + 1}.");
+                else if (checkpoint.Pages.Count > 0)
+                {
+                    checkpoint.Pages.Clear();
+                    invalidatePreview();
+                }
+                checkpoint.RecentHead = recent;
+            }
+
             for (int index = 0; ; index++)
             {
-                AccSaberScorePage page = await NetworkUtil.GetDataAsync<AccSaberScorePage>(client, DataType.Enums.Leaderboard.AccSaber, "GetAllScores", $"users/{userId}/scores?page={index}&size=100");
+                NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
+                bool replayPage = checkpoint?.Pages.Count > index;
+                var page = replayPage ? checkpoint.Pages[index] : await FetchPage(index, 250, order);
                 if (index == 0)
                 {
                     pageSize = page.size;
@@ -57,13 +115,65 @@ namespace PPPredictor.Core.API
                         || string.IsNullOrWhiteSpace(score.difficulty) || (score.ap > 0 && string.IsNullOrWhiteSpace(score.categoryId))
                         || !scoreIds.Add(score.id))
                         throw new InvalidOperationException("AccSaber returned an incomplete or duplicate score.");
+                    double sortValue = weightedOrder ? score.weightedAp : score.ap;
+                    if (onPage != null && (!(score.ap >= 0) || double.IsInfinity(score.ap)
+                        || !(sortValue >= 0) || double.IsInfinity(sortValue) || sortValue > previousSortValue
+                        || (categoryId != null && score.categoryId != categoryId)))
+                        throw new InvalidOperationException("AccSaber returned an inconsistent sorted score page.");
+                    previousSortValue = sortValue;
                     scores.Add(score);
                 }
-                if (page.last) break;
+                if (onPage != null && !page.last)
+                {
+                    await EnrichScoreCategories(page.content);
+                    if (!replayPage) checkpoint?.Pages.Add(page);
+                    onPage(scores, total);
+                }
+                if (page.last)
+                {
+                    if (!replayPage) checkpoint?.Pages.Add(page);
+                    break;
+                }
             }
 
             await EnrichScoreCategories(scores);
             return scores;
+        }
+
+        private const int CheckSize = 10;
+
+        private static bool ValidCheck(AccSaberScorePage page, string categoryId) =>
+            page.number == 0 && page.size == CheckSize && page.totalElements >= 0
+            && page.last == (page.totalElements <= CheckSize)
+            && page.content.Count == Math.Min(CheckSize, page.totalElements)
+            && page.content.All(row => !string.IsNullOrWhiteSpace(row?.id) && !string.IsNullOrWhiteSpace(row.songHash)
+                && (categoryId == null || row.categoryId == categoryId))
+            && page.content.Select(row => row.id).Distinct().Count() == page.content.Count;
+
+        private static bool SameHead(AccSaberScorePage saved, AccSaberScorePage current) =>
+            saved.totalElements == current.totalElements
+            && saved.content.Take(CheckSize).Select(HeadScoreKey).SequenceEqual(current.content.Select(HeadScoreKey));
+
+        private static (string, string, string, string, string, double, double, DateTime) HeadScoreKey(AccSaberScores score) =>
+            (score.id, score.songHash, score.difficulty, score.characteristic, score.categoryId, score.ap, score.weightedAp, score.timeSet);
+
+        internal async Task<double?> GetPersonalBest(string userId, DataType.PPPBeatMapInfo map, string poolId)
+        {
+            string hash = Uri.EscapeDataString(map.CustomLevelHash);
+            string mode = Uri.EscapeDataString(map.BeatmapKey.serializedName);
+            string difficulty = map.BeatmapKey.difficulty == DataType.Enums.BeatMapDifficulty.ExpertPlus
+                ? "EXPERT_PLUS" : map.BeatmapKey.difficulty.ToString().ToUpperInvariant();
+            var score = await NetworkUtil.GetDataAsync<AccSaberScores>(client, DataType.Enums.Leaderboard.AccSaber,
+                "GetPersonalBest", $"users/{userId}/scores/by-hash/{hash}?difficulty={difficulty}&characteristic={mode}", allowNotFound: true);
+            if (score == null) return 0;
+            string categoryId = await GetCategoryId(poolId);
+            if (score.userId != userId || score.active != true || string.IsNullOrWhiteSpace(categoryId)
+                || score.categoryId != categoryId || !string.Equals(score.songHash, map.CustomLevelHash, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(score.difficulty, difficulty, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(score.characteristic, map.BeatmapKey.serializedName, StringComparison.OrdinalIgnoreCase)
+                || !(score.ap >= 0) || double.IsInfinity(score.ap))
+                throw new InvalidOperationException("Invalid AccSaber personal best.");
+            return score.ap;
         }
 
         public async Task<List<AccSaberScores>> GetAllScoresByPool(string userId, string poolId)

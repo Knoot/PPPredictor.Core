@@ -1,5 +1,6 @@
 ﻿using PPPredictor.Core.DataType;
 using PPPredictor.Core.DataType.Curve;
+using PPPredictor.Core.API;
 using PPPredictor.Core.DataType.MapPool;
 using PPPredictor.Core.DataType.Score;
 using PPPredictor.Core.Interface;
@@ -135,6 +136,7 @@ namespace PPPredictor.Core.Calculator
                 BeatLeaderPlayerScoreList beatLeaderPlayerScoreList = await beatleaderapi.GetPlayerScores(userId, "date", "desc", page, pageSize, GetLeaderboardContextId(mapPool.LeaderboardContext), eventId);
                 return new PPPScoreCollection(beatLeaderPlayerScoreList);
             }
+            catch (OperationCanceledException) when (NetworkUtil.RequestCancellation.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 Logging.ErrorPrint($"PPCalculatorBeatLeader GetRecentScores Error: {ex.Message}");
@@ -146,6 +148,54 @@ namespace PPPredictor.Core.Calculator
         {
             return Task.FromResult(new PPPScoreCollection());
         }
+
+        internal override bool CanLoadTopScores(PPPMapPool pool) =>
+            beatleaderapi is BeatleaderAPI && pool.MapPoolType == MapPoolType.Default;
+
+        internal override async Task<ScorePageCheckpoint<PPPScoreCollection>> PrepareTopScoreCheckpoint(string userId,
+            PPPMapPool pool, ScoreSyncState owner, double profileTotal)
+        {
+            ScorePageCheckpoint<PPPScoreCollection> saved;
+            ScorePageCheckpoint<PPPScoreCollection> fresh;
+            lock (pool.DataLock)
+            {
+                saved = owner.BeatLeaderTopPages;
+                fresh = new ScorePageCheckpoint<PPPScoreCollection>(owner, profileTotal);
+            }
+            var recent = await GetRecentScores(userId, 10, 1, pool);
+            NetworkUtil.RequestCancellation.ThrowIfCancellationRequested();
+            lock (pool.DataLock)
+            {
+                if (!IsCurrentOwner(pool, owner) || owner.ExpectedScores.Count != 0 || !fresh.Matches(owner, profileTotal))
+                    return null;
+                if (!recent.IsError && recent.Page == 1 && saved == owner.BeatLeaderTopPages
+                    && saved?.Pages.Count > 0 && saved.Matches(owner, profileTotal) && SameRecentScores(saved.RecentHead, recent))
+                {
+                    Logging.InfoPrint($"BeatLeader/{pool.Id}: resuming history from page {saved.Pages.Count + 1}.");
+                    return saved;
+                }
+                if (owner.BeatLeaderTopPages != null) pool.ImprovePreviews = null;
+                fresh.RecentHead = recent;
+                return owner.BeatLeaderTopPages = recent.IsError || recent.Page != 1 ? null : fresh;
+            }
+        }
+
+        private static bool SameRecentScores(PPPScoreCollection previous, PPPScoreCollection recent) =>
+            previous.Total == recent.Total && previous.ItemsPerPage == recent.ItemsPerPage
+            && previous.LsPPPScore.Select(RecentScoreKey).SequenceEqual(recent.LsPPPScore.Select(RecentScoreKey));
+
+        private static (long?, long?, DateTimeOffset, string, string, double, double) RecentScoreKey(PPPScore score) =>
+            (score.ScoreId, score.ScoreValue, score.TimeSet, score.SongHash, score.GameMode, score.Difficulty1, score.Pp);
+
+        internal override async Task<PPPScoreCollection> GetTopScores(string userId, int page, PPPMapPool pool)
+        {
+            var client = beatleaderapi as BeatleaderAPI;
+            return new PPPScoreCollection(await client.GetRankedTopScores(userId, page, GetLeaderboardContextId(pool.LeaderboardContext)));
+        }
+
+        internal override Task<double?> GetImprovePersonalBest(string userId, PPPBeatMapInfo map, PPPMapPool pool) =>
+            (beatleaderapi as BeatleaderAPI)?.GetPersonalBest(userId, map, GetLeaderboardContextId(pool.LeaderboardContext))
+            ?? Task.FromResult<double?>(null);
 
         internal override async Task<PPPBeatMapInfo> GetBeatMapInfoAsync(PPPBeatMapInfo beatMapInfo, PPPMapPool mapPool)
         {
